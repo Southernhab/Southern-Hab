@@ -9,6 +9,45 @@
     linear-gradient(112deg, rgba(13, 29, 23, 0.96) 0%, rgba(13, 29, 23, 0.78) 54%, rgba(13, 29, 23, 0.28) 100%);
 }
 
+/* Original photography from SHC fieldwork. */
+.hero-new.hero-fieldwork {
+  background: #1c3028 url('/assets/fieldwork/prescribed-burn-sunset-1536.webp') center 42% / cover no-repeat;
+}
+
+.hero-new.hero-fieldwork::before {
+  background: linear-gradient(90deg, rgba(13, 29, 23, 0.88), rgba(13, 29, 23, 0.68) 52%, rgba(13, 29, 23, 0.15));
+}
+
+.fieldwork-feature {
+  display: grid;
+  grid-template-columns: 0.85fr 1.15fr;
+  gap: clamp(28px, 5vw, 70px);
+  align-items: center;
+}
+
+.fieldwork-copy h2 { margin: 0.3em 0 0.5em; }
+.fieldwork-copy p { color: var(--muted); }
+.fieldwork-copy .btn { margin-top: 12px; }
+.fieldwork-photo { margin: 0; min-width: 0; }
+.fieldwork-photo a { display: block; }
+.fieldwork-photo img { width: 100%; height: auto; }
+.fieldwork-photo figcaption { margin-top: 12px; color: var(--muted); font-size: 14px; }
+.fieldwork-photo a:focus-visible { outline: 3px solid var(--gold); outline-offset: 5px; }
+.burn-photo-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; }
+
+@media (max-width: 900px) {
+  .fieldwork-feature, .burn-photo-grid { grid-template-columns: 1fr; }
+  .burn-photo-grid { gap: 32px; }
+}
+
+@media (max-width: 600px) {
+  .hero-new.hero-fieldwork {
+    background-image: url('/assets/fieldwork/prescribed-burn-sunset-768.webp');
+    background-position: 35% center;
+  }
+  .hero-new.hero-fieldwork::before { background: rgba(13, 29, 23, 0.72); }
+}
+
 .path-card {
   background-image: none;
 }
