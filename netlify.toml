@@ -81,6 +81,139 @@
   status = 404
   force = true
 
+# Retired industrial marketing routes; preserve the existing legacy form registration.
+[[redirects]]
+  from = "/industrial-municipal-utility"
+  to = "/private-land-services/"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "/industrial-municipal-utility/*"
+  to = "/private-land-services/"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "/industrial-vegetation-management"
+  to = "/private-land-services/"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "/industrial-vegetation-management/*"
+  to = "/private-land-services/"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "/industrial-invasive-plant-control"
+  to = "/private-land-invasive-plant-control/"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "/industrial-invasive-plant-control/*"
+  to = "/private-land-invasive-plant-control/"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "/industrial-wildlife-management"
+  to = "/private-land-services/"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "/industrial-wildlife-management/*"
+  to = "/private-land-services/"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "/municipal-vegetation-management"
+  to = "/private-land-services/"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "/municipal-vegetation-management/*"
+  to = "/private-land-services/"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "/drainage-detention-vegetation-management"
+  to = "/private-land-services/"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "/drainage-detention-vegetation-management/*"
+  to = "/private-land-services/"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "/herbicide-chemical-vegetation-control"
+  to = "/private-land-invasive-plant-control/"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "/herbicide-chemical-vegetation-control/*"
+  to = "/private-land-invasive-plant-control/"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "/mechanical-vegetation-management"
+  to = "/private-land-services/"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "/mechanical-vegetation-management/*"
+  to = "/private-land-services/"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "/recurring-vegetation-maintenance"
+  to = "/private-land-services/"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "/recurring-vegetation-maintenance/*"
+  to = "/private-land-services/"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "/rights-of-way-site-perimeters"
+  to = "/private-land-services/"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "/rights-of-way-site-perimeters/*"
+  to = "/private-land-services/"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "/vegetation-mapping-reporting"
+  to = "/property-assessment-planning/"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "/vegetation-mapping-reporting/*"
+  to = "/property-assessment-planning/"
+  status = 301
+  force = true
+
 # ── Portal authenticated app (SPA) ────────────────────────────────────────────
 [[redirects]]
   from = "/portal/app"

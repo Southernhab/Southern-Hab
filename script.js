@@ -143,7 +143,7 @@
         '<ul>' +
         '<li><a href="/">Home</a></li>' +
         '<li><a href="/private-land-services/">Private Lands</a></li>' +
-        '<li><a href="/industrial-municipal-utility/">Industrial &amp; Municipal</a></li>' +
+        '<li><a href="/private-land-services/#funding-assistance">Funding Assistance</a></li>' +
         '<li><a href="/about/">About</a></li>' +
         '<li><a href="/portal/">Client Login</a></li>' +
         '<li><a href="/contact/">Discuss a Project</a></li>' +
@@ -190,7 +190,7 @@
     panel.innerHTML =
       '<ul>' +
       '<li><a href="/">Home</a></li>' +
-      '<li><a href="/industrial-municipal-utility/">Industrial, Municipal &amp; Utility</a></li>' +
+      '<li><a href="/private-land-services/#funding-assistance">Funding Assistance</a></li>' +
       '<li><a href="/private-land-services/">Private Lands</a></li>' +
       '<li><a href="/about/">About</a></li>' +
       '<li><a href="/portal/">Client Login</a></li>' +
@@ -294,7 +294,7 @@
     var grid = document.querySelector('.grid-2');
     if (!grid) return;
     var forms = Array.from(grid.querySelectorAll('form'));
-    if (forms.length < 2) return;
+    if (forms.length < 2 || forms.some(function (form) { return form.hidden; })) return;
 
     var selectorDiv = document.createElement('div');
     selectorDiv.className = 'form-selector';
