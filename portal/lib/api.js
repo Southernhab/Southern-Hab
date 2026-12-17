@@ -161,6 +161,98 @@
     formatCurrency: formatCurrency,
     formatDate:     formatDate,
 
+    // Staff-only, read-only client rendering context. Never modify Auth claims,
+    // client status, publication flags, or records for a preview.
+    createClientPreview: async function (propertyId, includeDrafts) {
+      var user = window.shcFirebaseAuth.currentUser;
+      if (!user) throw new Error('Sign in as SHC staff to preview the portal.');
+      var token = await user.getIdTokenResult(false);
+      if (!['super_admin', 'staff_admin', 'field_staff'].includes(token.claims.role)) {
+        throw new Error('Staff access required.');
+      }
+      var propertySnap = await db.collection('properties').doc(propertyId).get();
+      if (!propertySnap.exists || propertySnap.data().status !== 'active') throw new Error('No active property found.');
+      var property = { id: propertySnap.id, ...propertySnap.data() };
+      var clientSnap = await db.collection('clients').doc(property.clientId).get();
+      if (!clientSnap.exists) throw new Error('Client not found.');
+      var client = clientSnap.data(), original = window.shcApi;
+      var clientId = property.clientId;
+      var propertyList = await db.collection('properties').where('clientId', '==', clientId).get();
+      var properties = snapToArr(propertyList).filter(function (p) { return p.status === 'active'; }).map(convertTimestamps);
+      var propertyIds = new Set(properties.map(function (p) { return p.id; }));
+      function scopeProperty(id) {
+        if (!propertyIds.has(id)) throw new Error('Property outside preview.');
+      }
+      function readOnly() { return Promise.reject(new Error('Preview is read-only. No changes were made.')); }
+      var budgetIds = new Set(), messageIds = new Set(), documentIds = new Set();
+      var scoped = {
+        formatCurrency: original.formatCurrency,
+        formatDate: original.formatDate,
+        getMyProperties: async function () { return properties; },
+        getPropertyOverview: async function (id) {
+          scopeProperty(id); return original.getPropertyOverview(id);
+        },
+        getProjects: async function (id) {
+          scopeProperty(id);
+          var visible = await original.getProjects(id);
+          if (!includeDrafts) return visible;
+          var snap = await db.collection('projects').where('propertyId', '==', id).get();
+          var drafts = snapToArr(snap).filter(function (p) {
+            return p.clientId === clientId && p.status === 'draft' && p.clientVisible !== true;
+          }).map(function (p) {
+            // Do not read projectsInternal or use the staff description.
+            return normProject({id:p.id, name:p.name, status:'planned', classification:p.classification,
+              clientNotes:p.clientNotes || '', description:'', estimatedCostCents:p.estimatedCostCents,
+              plannedStartDate:p.plannedStartDate, clientReviewStatus:'not_requested', clientVisible:false});
+          });
+          return visible.concat(drafts);
+        },
+        getBudgets: async function (id) {
+          scopeProperty(id); var items = await original.getBudgets(id);
+          items.forEach(function (b) { budgetIds.add(b.id); }); return items;
+        },
+        getBudgetItems: async function (id) {
+          if (!budgetIds.has(id)) throw new Error('Budget outside preview.');
+          return original.getBudgetItems(id);
+        },
+        getDocuments: async function (id, opts) {
+          if (id !== clientId || !opts || !opts.propertyId) throw new Error('Client outside preview.');
+          scopeProperty(opts.propertyId);
+          var docs = await original.getDocuments(id, opts);
+          if (includeDrafts) {
+            var all = await original.staff.getDocumentsForProperty(opts.propertyId);
+            docs = docs.concat(all.filter(function (d) {
+              return d.clientId === clientId && d.documentStatus === 'draft' && !d.clientVisible;
+            }));
+          }
+          docs.forEach(function (d) { documentIds.add(d.id); }); return docs;
+        },
+        getDocumentUrl: async function (id) {
+          if (!documentIds.has(id)) throw new Error('Document outside preview.');
+          return original.staff.getAdminDocumentUrl(id);
+        },
+        getMessages: async function (id) {
+          if (id !== clientId) throw new Error('Client outside preview.');
+          var msgs = await original.getMessages(id);
+          msgs.forEach(function (m) { messageIds.add(m.id); }); return msgs;
+        },
+        getMessageEntries: async function (id) {
+          if (!messageIds.has(id)) throw new Error('Conversation outside preview.');
+          return original.getMessageEntries(id);
+        },
+        submitProjectAction: readOnly, sendMessage: readOnly,
+        replyToMessage: readOnly, updateProfile: readOnly, markNotificationRead: readOnly
+      };
+      ['getPropertySections','getWorkHistory','getWildlifeSurveys','getHarvestRecords','getMaps'].forEach(function (name) {
+        scoped[name] = async function (id) { scopeProperty(id); return original[name](id); };
+      });
+      var name = client.primaryContactName || client.displayName || '';
+      var parts = name.trim().split(/\s+/);
+      return {api:scoped,clientId:clientId,clientName:client.displayName || name,
+        clientStatus:client.status,properties:properties,propertyId:propertyId,
+        profile:{id:'preview-only',first_name:parts.shift() || '',last_name:parts.join(' '),phone:client.phone || '',email:client.email || ''}};
+    },
+
     // ── Properties for the current user ──────────────────────────────────────
 getMyProperties: async function () {
   var clientIds = await window.shcAuth.getClientIds();

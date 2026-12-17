@@ -464,6 +464,7 @@ async function renderPropertyWorkspace(propertyId) {
             '</p>' +
           '</div>' +
           '<div>' +
+            '<a href="/portal/app/?preview=' + encodeURIComponent(propertyId) + '#overview" class="btn btn-ghost btn-sm">Preview Landowner Portal</a> ' +
             '<button id="workspace-edit-property" class="btn btn-ghost btn-sm" type="button">Edit Property</button> ' +
             '<button id="workspace-add-project" class="btn" type="button" style="background:var(--forest);color:#fff;border:none;padding:.55rem 1.1rem;font-size:13px;font-weight:600;cursor:pointer;border-radius:3px">+ Add Project</button>' +
           '</div>' +

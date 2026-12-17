@@ -70,13 +70,13 @@ function makeDb(seed = {}) {
   };
   return db;
 }
-function loadApi(db, callable) {
+function loadApi(db, callable, role = "staff_admin") {
   const files = new Map(), calls = [];
   const storage = {ref:()=>({child:key=>({
     put: async (file,meta)=>files.set(key,{file,meta}),
     delete: async ()=>files.delete(key)
   })})};
-  const window={shcDb:db,shcStorage:storage,shcFunctions:{httpsCallable:name=>async payload=>{calls.push({name,payload});return {data:callable?await callable(name,payload):{ok:true}};}},shcFirebaseAuth:{currentUser:{uid:'staff'}}};
+  const window={shcDb:db,shcStorage:storage,shcFunctions:{httpsCallable:name=>async payload=>{calls.push({name,payload});return {data:callable?await callable(name,payload):{ok:true}};}},shcFirebaseAuth:{currentUser:{uid:'staff',getIdTokenResult:async()=>({claims:{role}})}}};
   const firebase={firestore:{FieldValue:{serverTimestamp:()=>stamp,delete:()=>DEL},FieldPath:{documentId:()=>'__name__'}}};
   vm.runInNewContext(fs.readFileSync(path.join(root,'portal/lib/api.js'),'utf8'),{window,firebase,console,Intl,URL,Blob,atob,Uint8Array});
   return {api:window.shcApi,files,calls};
@@ -215,4 +215,38 @@ test('authenticated fallback returns only authorized bounded chunks and reconstr
   assert.equal(await (await fetch(url)).text(),'hello');URL.revokeObjectURL(url);
   db.records.set('clients/c1',{status:'inactive'});
   await assert.rejects(f.getSignedFileUrl({documentId:'d1',offset:0,generation:'123'},owner),{code:'permission-denied'});
+});
+
+test('staff preview is scoped to selected client, read-only, and draft review excludes staff notes',async()=>{
+ const db=makeDb({
+  'clients/c1':{status:'inactive',displayName:'Test Client',primaryContactName:'Test Client'},
+  'clients/c2':{status:'active',displayName:'Other Client'},
+  'properties/p1':{clientId:'c1',status:'active',name:'Property',clientManagementSummary:'Summary'},
+  'properties/p2':{clientId:'c2',status:'active',name:'Other Property'},
+  'projects/live':{propertyId:'p1',clientId:'c1',status:'active',clientVisible:true,name:'Published',clientNotes:'Public'},
+  'projects/draft':{propertyId:'p1',clientId:'c1',status:'draft',clientVisible:false,name:'Draft',clientNotes:'Draft-facing summary',description:'STAFF SECRET'},
+  'projectsInternal/draft':{staffDescription:'STAFF SECRET'},
+  'documents/draft':{propertyId:'p1',clientId:'c1',documentStatus:'draft',clientVisible:false,title:'Draft report'},
+  'documents/public':{propertyId:'p1',clientId:'c1',documentStatus:'published',clientVisible:true,title:'Published report'},
+  'projects/other':{propertyId:'p2',clientId:'c2',status:'active',clientVisible:true,name:'Other'}
+ });
+ const {api}=loadApi(db);
+ const published=await api.createClientPreview('p1',false);
+ assert.equal(published.clientStatus,'inactive');
+ assert.equal((await published.api.getProjects('p1')).length,1);
+ assert.equal((await published.api.getDocuments('c1',{propertyId:'p1'})).length,1);
+ await assert.rejects(published.api.getProjects('p2'),/outside preview/);
+ await assert.rejects(published.api.updateProfile({first_name:'Changed'}),/read-only/);
+ await assert.rejects(published.api.getDocumentUrl('draft'),/outside preview/);
+ const drafts=await api.createClientPreview('p1',true);
+ const projects=await drafts.api.getProjects('p1');
+ assert.equal(projects.length,2);
+ assert.equal(projects.find(p=>p.id==='draft').status,'planned');
+ assert.equal(projects.find(p=>p.id==='draft').client_notes,'Draft-facing summary');
+ assert.ok(!JSON.stringify(projects).includes('STAFF SECRET'));
+ assert.equal((await drafts.api.getDocuments('c1',{propertyId:'p1'})).length,2);
+ await assert.rejects(loadApi(db,null,'client_owner').api.createClientPreview('p1',true),/Staff access required/);
+ assert.equal(db.records.get('clients/c1').status,'inactive');
+ assert.equal(db.records.get('projects/draft').clientVisible,false);
+ assert.equal(db.writes.length,0);
 });

@@ -20,40 +20,61 @@
     var auth = await window.shcAuth.requireAuth();
     if (!auth) return;
 
-    // Require client role
-    if (!window.shcAuth.isClient(auth.profile)) {
-      // Staff who land here get sent to admin
-      if (window.shcAuth.isStaff(auth.profile)) {
-        window.location.replace('/admin/');
+    var params = new URLSearchParams(window.location.search);
+    var previewId = params.get('preview');
+    var isStaff = window.shcAuth.isStaff(auth.claims);
+    if (previewId && isStaff) {
+      try {
+        var context = await api.createClientPreview(previewId, params.get('drafts') === '1');
+        state.preview = true;
+        state.profile = context.profile;
+        state.clientId = context.clientId;
+        state.properties = context.properties;
+        api = context.api;
+        document.getElementById('sb-user-client').textContent = context.clientName;
+        var bar = document.createElement('div');
+        bar.className = 'action-notice';
+        bar.style.margin = '12px 18px 0';
+        bar.id = 'staff-preview-banner';
+        var draftMode = params.get('drafts') === '1';
+        bar.innerHTML = '<strong>Staff preview — read only</strong> · ' + esc(context.clientName) +
+          ' · Client status: ' + esc(context.clientStatus || 'unknown') +
+          '<p style="margin:4px 0">' + (draftMode ?
+            'Draft review: shows draft projects as planned and draft report titles for review only. Nothing is published.' :
+            'Published-only view: simulates what the landowner would see after access is granted.') +
+          ' Account actions are disabled.</p><a href="/admin/#properties">Return to administration</a> · ' +
+          '<a href="?preview=' + encodeURIComponent(previewId) + (draftMode ? '' : '&drafts=1') +
+          '#work">' + (draftMode ? 'Show published-only view' : 'Review draft projects and reports') + '</a>';
+        document.getElementById('portal-content').before(bar);
+        var exit = document.getElementById('sign-out-link');
+        exit.textContent = 'Exit Preview'; exit.href = '/admin/#properties';
+      } catch (e) {
+        document.getElementById('portal-shell-wrap').classList.add('ready');
+        setContent(errHtml('Unable to load staff preview: ' + esc(e.message)));
         return;
       }
-      window.location.replace('/portal/unauthorized/?reason=role');
-      return;
+    } else {
+      if (!window.shcAuth.isClient(auth.claims)) {
+        window.location.replace(isStaff ? '/admin/' : '/portal/unauthorized/?reason=role');
+        return;
+      }
+      state.profile = auth.profile;
+      var clientIds = await window.shcAuth.getClientIds();
+      state.clientId = clientIds[0] || null;
+      if (state.clientId) {
+        window.shcDb.collection('clients').doc(state.clientId).get().then(function (snap) {
+          if (snap.exists) document.getElementById('sb-user-client').textContent = snap.data().displayName || '';
+        }).catch(function () {});
+      }
+      state.properties = await api.getMyProperties().catch(function () { return []; });
+      setupSignOut();
     }
-
-    state.profile = auth.profile;
     renderUserInfo();
     setupSidebar();
-    setupSignOut();
-
-    // Load client context from Firebase custom claims (set by Cloud Function at invite time)
-    var clientIds = await window.shcAuth.getClientIds();
-    state.clientId = clientIds[0] || null;
-    if (state.clientId) {
-      window.shcDb.collection('clients').doc(state.clientId).get().then(function (snap) {
-        if (snap.exists) {
-          document.getElementById('sb-user-client').textContent = snap.data().displayName || '';
-        }
-      }).catch(function () {});
-    }
-
-    // Load properties
-    state.properties = await api.getMyProperties().catch(function () { return []; });
     buildPropertySelector();
 
     // Resolve initial property from URL or first available
-    var params = new URLSearchParams(window.location.search);
-    var savedId = params.get('property') || localStorage.getItem('shc_property_id');
+    var savedId = state.preview ? previewId : (params.get('property') || localStorage.getItem('shc_property_id'));
     var found = state.properties.find(function (p) { return p.id === savedId; });
     state.propertyId = found ? found.id : (state.properties[0] && state.properties[0].id);
     state.property   = found || state.properties[0] || null;
@@ -73,8 +94,8 @@
 
   // ── User info ─────────────────────────────────────────────────────────────
   function renderUserInfo() {
-    var firstName = state.profile.first_name || '';
-    var lastName  = state.profile.last_name  || '';
+    var firstName = state.profile.first_name || state.profile.firstName || '';
+    var lastName  = state.profile.last_name  || state.profile.lastName || '';
     var full = (firstName + ' ' + lastName).trim() || state.profile.email;
     document.getElementById('sb-user-name').textContent = full;
     document.getElementById('topbar-user').textContent  = firstName || full;
@@ -107,7 +128,7 @@
     var sel = document.getElementById('property-selector');
     state.propertyId = sel.value;
     state.property   = state.properties.find(function (p) { return p.id === state.propertyId; }) || null;
-    localStorage.setItem('shc_property_id', state.propertyId);
+    if (!state.preview) localStorage.setItem('shc_property_id', state.propertyId);
     renderSection(state.section);
   }
 
@@ -187,6 +208,10 @@
 
   function setContent(html) {
     document.getElementById('portal-content').innerHTML = html;
+    if (state.preview) {
+      document.querySelectorAll('#portal-content [data-project-action], #compose-btn, #profile-form input, #profile-form button, #reply-form textarea, #reply-form button').forEach(function (control) { control.disabled = true; });
+      document.querySelectorAll('#portal-content a[href="/portal/reset-password/"]').forEach(function (a) { a.removeAttribute('href'); a.setAttribute('aria-disabled','true'); });
+    }
   }
 
   function loading() {
@@ -345,8 +370,8 @@
       setContent(
         '<div class="portal-page">' +
           '<div class="page-heading"><h1>My Property</h1>' +
-          '<p class="page-sub">' + esc(prop.name) + ' &middot; ' + (prop.acreage ? Math.round(prop.acreage) + ' acres' : '') + ' &middot; ' + esc(prop.county || '') + ', AL</p></div>' +
-          (prop.management_summary_client ? '<div class="panel" style="margin-bottom:20px"><div class="panel-body-p"><p style="font-size:13.5px;line-height:1.7;margin:0">' + esc(prop.management_summary_client) + '</p></div></div>' : '') +
+          '<p class="page-sub">' + esc(prop.name) + ' &middot; ' + (prop.acreage ? Math.round(prop.acreage) + ' acres' : '') + ' &middot; ' + esc(prop.county || '') + ', ' + esc(prop.state || '') + '</p></div>' +
+          ((prop.clientManagementSummary || prop.management_summary_client) ? '<div class="panel" style="margin-bottom:20px"><div class="panel-body-p"><p style="font-size:13.5px;line-height:1.7;margin:0">' + esc(prop.clientManagementSummary || prop.management_summary_client) + '</p></div></div>' : '') +
           sectHtml +
         '</div>'
       );
@@ -370,8 +395,8 @@
       var history  = await api.getWorkHistory(state.propertyId);
 
       var awaiting  = projects.filter(function (p) { return p.client_review_status === 'awaiting_review'; });
-      var active    = projects.filter(function (p) { return p.status === 'active' || p.status === 'scheduled'; });
-      var planned   = projects.filter(function (p) { return p.status === 'planned' && p.client_review_status !== 'awaiting_review'; });
+      var active    = projects.filter(function (p) { return ['active','scheduled','in_progress'].includes(p.status) && p.client_review_status !== 'awaiting_review'; });
+      var planned   = projects.filter(function (p) { return ['planned','deferred'].includes(p.status) && p.client_review_status !== 'awaiting_review'; });
       var past      = history.slice(0, 20);
 
       var notice = '<div class="action-notice">Portal actions (preliminary approval, defer, or respond) do not replace a signed contract or formal written authorization. SHC staff will follow up to confirm before work begins.</div>';
@@ -621,6 +646,7 @@
             var a = document.createElement('a');
             a.href = url; a.download = btn.dataset.docName || 'document';
             document.body.appendChild(a); a.click(); document.body.removeChild(a);
+            if (url.startsWith('blob:')) setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
           } catch (e) {
             alert('Could not download this file: ' + e.message);
           } finally {
@@ -694,6 +720,7 @@
         '<button type="submit" class="btn" style="background:var(--forest);color:#fff;border:none;padding:.6rem 1rem;font-size:13px;font-weight:600;cursor:pointer;border-radius:3px;align-self:flex-end">Send</button>' +
       '</form>';
 
+    if (state.preview) threadEl.querySelectorAll('textarea, button[type=submit]').forEach(function (c) { c.disabled = true; });
     listEl.style.display = 'none';
     threadEl.style.display = '';
 
@@ -738,6 +765,7 @@
         '<button type="submit" class="btn" style="background:var(--forest);color:#fff;border:none;padding:.65rem 1.4rem;font-size:13px;font-weight:600;cursor:pointer;border-radius:3px">Send Message</button>' +
       '</form></div></div>';
 
+    if (state.preview) threadEl.querySelectorAll('textarea, button[type=submit]').forEach(function (c) { c.disabled = true; });
     listEl.style.display = 'none';
     if (threadEl) threadEl.style.display = 'none';
     composeEl.style.display = '';
@@ -793,8 +821,8 @@
           '<div class="panel-body-p">' +
             '<form id="profile-form">' +
               '<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">' +
-                profileField('First Name', 'first_name', p.first_name) +
-                profileField('Last Name',  'last_name',  p.last_name) +
+                profileField('First Name', 'first_name', p.first_name || p.firstName) +
+                profileField('Last Name',  'last_name',  p.last_name || p.lastName) +
               '</div>' +
               profileField('Phone', 'phone', p.phone) +
               '<button type="submit" class="btn" style="background:var(--forest);color:#fff;border:none;padding:.6rem 1.2rem;font-size:13px;font-weight:600;cursor:pointer;border-radius:3px;margin-top:4px">Save Changes</button>' +
