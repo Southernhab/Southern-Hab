@@ -192,6 +192,12 @@
         getPropertyOverview: async function (id) {
           scopeProperty(id); return original.getPropertyOverview(id);
         },
+        getMaps: async function (id) {
+          scopeProperty(id);
+          if (!includeDrafts) return original.getMaps(id);
+          var maps = await original.staff.getMapLayers(id);
+          return maps.filter(function(m){return m.clientId === clientId && m.active === true && (m.clientVisible === true || m.geometryJson);});
+        },
         getProjects: async function (id) {
           scopeProperty(id);
           var visible = await original.getProjects(id);
@@ -243,7 +249,7 @@
         submitProjectAction: readOnly, sendMessage: readOnly,
         replyToMessage: readOnly, updateProfile: readOnly, markNotificationRead: readOnly
       };
-      ['getPropertySections','getWorkHistory','getWildlifeSurveys','getHarvestRecords','getMaps'].forEach(function (name) {
+      ['getPropertySections','getWorkHistory','getWildlifeSurveys','getHarvestRecords'].forEach(function (name) {
         scoped[name] = async function (id) { scopeProperty(id); return original[name](id); };
       });
       var name = client.primaryContactName || client.displayName || '';
@@ -516,6 +522,7 @@ getMyProperties: async function () {
       return snapToArr(snap).map(function (d) {
         return {
           id: d.id, title: d.title, description: d.description,
+          geometryJson: d.geometryJson, layerType: d.layerType, clientVisible: d.clientVisible,
           embed_url: d.embedUrl, arcgis_webmap_url: d.arcgisWebMapUrl,
           arcgis_experience_url: d.arcgisExperienceUrl
         };
@@ -685,6 +692,31 @@ getMyProperties: async function () {
       },
 
       // ── Properties ──────────────────────────────────────────────────────────
+      getMapLayers: async function(propertyId) {
+        return snapToArr(await db.collection('arcgisMaps').where('propertyId','==',propertyId).get()).map(function(d){
+          return {...d, embed_url:d.embedUrl, arcgis_webmap_url:d.arcgisWebMapUrl, arcgis_experience_url:d.arcgisExperienceUrl};
+        });
+      },
+      addMapLayer: async function(propertyId, title, layerType, geometry) {
+        var property = await db.collection('properties').doc(propertyId).get();
+        if (!property.exists || !property.data().clientId) throw Error('Property is not assigned to a client.');
+        if (!Object.hasOwn(window.shcGIS.TYPES,layerType) || !title.trim()) throw Error('Choose a layer type and title.');
+        var geometryJson=JSON.stringify(window.shcGIS.validate(geometry));
+        return db.collection('arcgisMaps').add({propertyId:propertyId,clientId:property.data().clientId,
+          title:title.trim().slice(0,160),layerType:layerType,geometryJson:geometryJson,
+          active:true,clientVisible:false,createdAt:now(),updatedAt:now()});
+      },
+      setMapVisibility: async function(propertyId, id, action) {
+        var ref=db.collection('arcgisMaps').doc(id);
+        await db.runTransaction(async function(tx){
+          var snap=await tx.get(ref);
+          if(!snap.exists||snap.data().propertyId!==propertyId||!snap.data().geometryJson)throw Error('Layer not found on this property.');
+          if(!['publish','hide','archive'].includes(action))throw Error('Invalid map action.');
+          if(snap.data().active!==true)throw Error('Layer is archived.');
+          tx.update(ref,{clientVisible:action==='publish',active:action!=='archive',updatedAt:now()});
+        });
+      },
+
       getAllProperties: async function () {
         var snap = await db.collection('properties').orderBy('name').get();
         var props = snapToArr(snap);

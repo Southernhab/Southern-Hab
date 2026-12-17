@@ -40,7 +40,7 @@
         bar.innerHTML = '<strong>Staff preview — read only</strong> · ' + esc(context.clientName) +
           ' · Client status: ' + esc(context.clientStatus || 'unknown') +
           '<p style="margin:4px 0">' + (draftMode ?
-            'Draft review: shows draft projects as planned and draft report titles for review only. Nothing is published.' :
+            'Draft review: includes draft projects, report titles and GIS layers for review only. Nothing is published.' :
             'Published-only view: simulates what the landowner would see after access is granted.') +
           ' Account actions are disabled.</p><a href="/admin/#properties">Return to administration</a> · ' +
           '<a href="?preview=' + encodeURIComponent(previewId) + (draftMode ? '' : '&drafts=1') +
@@ -793,18 +793,20 @@
     if (!state.propertyId) { setContent(noProperty()); return; }
     loading();
     try {
-      var maps = await api.getMaps(state.propertyId);
-
-      var mapsHtml = maps.length ? maps.map(function (m) {
+      var propertyId=state.propertyId;
+      var maps = await api.getMaps(propertyId);
+      if(state.propertyId!==propertyId||state.section!=='map')return;
+      var vectors=maps.filter(function(m){return m.geometryJson;});
+      var mapsHtml = maps.filter(function(m){return !m.geometryJson;}).map(function (m) {
         var embedSrc = m.embed_url || m.arcgis_experience_url || m.arcgis_webmap_url;
-        return '<div class="panel" style="margin-bottom:20px">' +
-          '<div class="panel-header"><h2>' + esc(m.title) + '</h2></div>' +
-          (m.description ? '<div class="panel-body-p" style="padding:10px 16px;font-size:13px;color:var(--charcoal)">' + esc(m.description) + '</div>' : '') +
-          (embedSrc ? '<div style="padding:0 16px 16px"><iframe src="' + embedSrc + '" width="100%" height="540" frameborder="0" style="border:1px solid var(--border);border-radius:3px" allowfullscreen title="' + esc(m.title) + '"></iframe></div>' : '<div style="padding:16px;color:var(--moss);font-size:13px">Map embed not available. Contact SHC for access.</div>') +
-        '</div>';
-      }).join('') : '<div class="content-empty">No maps have been published for this property. Contact SHC if you expected to see a map.</div>';
-
-      setContent('<div class="portal-page"><div class="page-heading"><h1>Property Map</h1></div>' + mapsHtml + '</div>');
+        var safe = '';
+        try { var u=new URL(embedSrc); if(u.protocol==='https:' && (u.hostname.endsWith('.arcgis.com')||u.hostname==='arcgis.com'||u.hostname==='www.google.com'))safe=u.href; } catch(_) {}
+        return '<div class="panel" style="margin-bottom:20px"><div class="panel-header"><h2>' + esc(m.title) + '</h2></div>' +
+          (safe ? '<div style="padding:16px"><iframe src="' + esc(safe) + '" width="100%" height="540" frameborder="0" allowfullscreen title="' + esc(m.title) + '"></iframe></div>' : '<div class="panel-body-p">Map embed unavailable.</div>') + '</div>';
+      }).join('');
+      setContent('<div class="portal-page"><div class="page-heading"><h1>Property Map</h1><p class="page-sub">Explore your property and management areas.</p></div>' +
+        '<div class="panel"><div class="panel-header"><h2>Aerial map &amp; GIS layers</h2></div><div class="panel-body-p" id="property-gis-map"></div></div>'+mapsHtml+'</div>');
+      window.shcGIS.render(document.getElementById('property-gis-map'),vectors);
     } catch (e) {
       setContent('<div class="portal-page">' + errHtml('Could not load maps: ' + e.message) + '</div>');
     }

@@ -402,6 +402,46 @@
     });
   }
 
+async function renderGISWorkspace(propertyId) {
+  var host=document.getElementById('workspace-gis');
+  if(!host)return;
+  host.innerHTML='<div class="panel" style="margin-bottom:20px"><div class="panel-header"><h2>Property Map &amp; GIS Layers</h2></div><div class="panel-body-p">Loading GIS layers…</div></div>';
+  try{
+    var layers=(await api.staff.getMapLayers(propertyId)).filter(function(m){return m.geometryJson&&m.active===true;});
+    if(!host.isConnected)return;
+    var types=window.shcGIS.TYPES;
+    var options=Object.keys(types).map(function(k){return '<option value="'+esc(k)+'">'+esc(types[k][0])+'</option>';}).join('');
+    host.innerHTML='<div class="panel" style="margin-bottom:20px"><div class="panel-header"><h2>Property Map &amp; GIS Layers</h2><a class="btn btn-ghost btn-sm" href="/portal/app/?preview='+encodeURIComponent(propertyId)+'&amp;drafts=1#map">Preview draft map</a></div>'+
+      '<div class="panel-body-p"><p class="page-sub">Upload a verified WGS84 boundary or management layer. New layers are private drafts. Only explicitly published layers appear to landowners.</p>'+
+      '<form id="gis-upload" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;align-items:end;margin:16px 0">'+
+      '<label>Layer name<input name="title" required maxlength="160" placeholder="e.g. North burn unit" style="display:block;width:100%;padding:8px"></label>'+
+      '<label>Layer type<select name="type" style="display:block;width:100%;padding:8px">'+options+'</select></label>'+
+      '<label>GIS file<input name="file" type="file" required accept=".kml,.kmz,.geojson,.json" style="display:block;width:100%;padding:6px"></label>'+
+      '<button class="btn btn-ghost" type="submit">Upload private draft</button></form>'+
+      '<p id="gis-status" role="status" style="font-size:13px"></p><div id="gis-staff-map"></div>'+
+      '<div style="overflow:auto"><table class="data-table"><thead><tr><th>Layer</th><th>Type</th><th>Visibility</th><th>Action</th></tr></thead><tbody>'+
+      (layers.map(function(m){return '<tr><td>'+esc(m.title)+'</td><td>'+esc((types[m.layerType]||types.other)[0])+'</td><td>'+chip(m.clientVisible?'Published':'Private draft',m.clientVisible?'green':'gray')+'</td><td><button class="btn btn-ghost btn-sm" data-layer="'+esc(m.id)+'" data-action="'+(m.clientVisible?'hide':'publish')+'">'+(m.clientVisible?'Make private':'Publish')+'</button> <button class="btn btn-ghost btn-sm" data-layer="'+esc(m.id)+'" data-action="archive">Archive</button></td></tr>';}).join('')||'<tr><td colspan="4">No GIS layers uploaded.</td></tr>')+
+      '</tbody></table></div><p style="font-size:12px;color:var(--moss)">KML, KMZ or GeoJSON up to 5 MB; complex layers may need simplification. Only feature names and vector geometry are imported. Keep sensitive wildlife locations private unless appropriate to share.</p></div></div>';
+    window.shcGIS.render(host.querySelector('#gis-staff-map'),layers);
+    var form=host.querySelector('#gis-upload'),status=host.querySelector('#gis-status');
+    form.addEventListener('submit',async function(e){
+      e.preventDefault();var btn=form.querySelector('button');btn.disabled=true;status.textContent='Reading and saving layer…';
+      try{var geom=await window.shcGIS.parse(form.elements.file.files[0]);
+        await api.staff.addMapLayer(propertyId,form.elements.title.value,form.elements.type.value,geom);
+        await renderGISWorkspace(propertyId);
+      }catch(err){status.textContent='Could not save layer: '+err.message;btn.disabled=false;}
+    });
+    host.querySelectorAll('[data-layer]').forEach(function(btn){btn.addEventListener('click',async function(){
+      var action=btn.dataset.action;
+      if(action==='publish'&&!confirm('Publish this GIS layer to the assigned landowner? This does not activate an account.'))return;
+      if(action==='archive'&&!confirm('Archive this GIS layer? It will no longer appear in the portal.'))return;
+      btn.disabled=true;
+      try{await api.staff.setMapVisibility(propertyId,btn.dataset.layer,action);await renderGISWorkspace(propertyId);}
+      catch(err){status.textContent='Could not update layer: '+err.message;btn.disabled=false;}
+    });});
+  }catch(err){host.innerHTML=errBox('Could not load GIS layers: '+err.message);}
+}
+
 async function renderPropertyWorkspace(propertyId) {
   loading();
 
@@ -483,6 +523,7 @@ async function renderPropertyWorkspace(propertyId) {
           '</div></div>' +
         '</div>' +
 
+        '<div id="workspace-gis"></div>' +
         '<div class="panel" style="margin-bottom:20px">' +
           '<div class="panel-header"><h2>Projects &amp; Recommendations</h2></div>' +
           '<div class="panel-body-p" style="padding-top:0">' +
@@ -513,6 +554,8 @@ async function renderPropertyWorkspace(propertyId) {
         '</div>' +
       '</div>'
     );
+
+    renderGISWorkspace(propertyId);
 
     document.getElementById('back-to-properties').addEventListener('click', function () {
       window.location.hash = '#properties';
