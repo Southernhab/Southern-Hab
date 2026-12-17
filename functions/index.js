@@ -705,3 +705,11 @@ exports.unpublishRecord = functions.https.onCall(async function (data, context) 
   await writeAudit('UNPUBLISH', collection, docId, context.auth.uid, {});
   return { ok: true };
 });
+
+// Landowner activity reporting: server-controlled records and immutable history.
+const activityService = require('./activity')({
+  db, HttpsError: functions.https.HttpsError,
+  timestamp: () => admin.firestore.FieldValue.serverTimestamp(),
+  notify: sendEmailNotification
+});
+exports.landownerActivity = functions.https.onCall((data, context) => activityService.run(data, context));
