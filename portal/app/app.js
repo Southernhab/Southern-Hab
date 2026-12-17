@@ -391,8 +391,10 @@
     if (!state.propertyId) { setContent(noProperty()); return; }
     loading();
     try {
-      var projects = await api.getProjects(state.propertyId);
-      var history  = await api.getWorkHistory(state.propertyId);
+      var workPropertyId=state.propertyId;
+      var projects = await api.getProjects(workPropertyId);
+      var history  = await api.getWorkHistory(workPropertyId);
+      if(state.section!=='work'||state.propertyId!==workPropertyId)return;
 
       var awaiting  = projects.filter(function (p) { return p.client_review_status === 'awaiting_review'; });
       var active    = projects.filter(function (p) { return ['active','scheduled','in_progress'].includes(p.status) && p.client_review_status !== 'awaiting_review'; });
@@ -450,6 +452,7 @@
       });
 
     } catch (e) {
+      if(state.section!=='work')return;
       setContent('<div class="portal-page">' + errHtml('Could not load work records: ' + e.message) + '</div>');
     }
   }

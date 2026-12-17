@@ -117,9 +117,30 @@
     const legend=document.createElement('div');legend.style.cssText='display:flex;flex-wrap:wrap;gap:8px 16px;padding:12px 0;font-size:13px';
     const status=document.createElement('p');status.style.cssText='font-size:12px;color:var(--moss)';
     container.append(mapEl,legend,status);
-    const map=current=L.map(mapEl,{maxZoom:20}); map.setView([0,0],2);
+    const map=current=L.map(mapEl,{maxZoom:20});
     const base=L.tileLayer('https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}',{maxNativeZoom:19,maxZoom:20,attribution:'Imagery: USGS The National Map / USDA NAIP',noWrap:true});
-    base.on('tileerror',()=>{status.textContent='Some aerial imagery could not load. GIS outlines remain available.';});base.addTo(map);
+    let dynamic=false, image=null, imageRequest=0, loaded=0, failed=0;
+    function dynamicImage(){
+      if(!dynamic||!mapEl.isConnected)return;
+      const b=map.getBounds(), p=L.CRS.EPSG3857.project(b.getSouthWest()), q=L.CRS.EPSG3857.project(b.getNorthEast()), size=map.getSize();
+      const query=new URLSearchParams({bbox:[p.x,p.y,q.x,q.y].join(','),bboxSR:'3857',imageSR:'3857',size:[Math.min(1600,size.x),Math.min(1600,size.y)].join(','),format:'jpg',f:'image'});
+      const id=++imageRequest;
+      const next=L.imageOverlay('https://imagery.nationalmap.gov/arcgis/rest/services/USGSNAIPImagery/ImageServer/exportImage?'+query,b,{pane:'tilePane',opacity:0});
+      next.on('load',()=>{if(id!==imageRequest||!dynamic){next.remove();return;}if(image)image.remove();image=next;image.setOpacity(1);status.textContent='Aerial imagery: USGS / USDA NAIP.';});
+      next.on('error',()=>{next.remove();if(id===imageRequest)status.textContent='Aerial imagery is unavailable. The GIS outlines and scale remain visible.';});
+      next.addTo(map);
+    }
+    let fallbackControl;
+    function switchImagery(){
+      if(dynamic)return;
+      dynamic=true;map.removeLayer(base);map.attributionControl.addAttribution('Imagery: USGS The National Map / USDA NAIP');if(fallbackControl)fallbackControl.textContent='USGS NAIP imagery';
+      status.textContent='Loading alternate aerial imagery…';dynamicImage();
+    }
+    base.on('tileload',()=>{loaded++;if(!dynamic)status.textContent='';});
+    base.on('tileerror',()=>{failed++;if(!dynamic)status.textContent='Some aerial imagery could not load. GIS outlines remain available.';});
+    base.on('load',()=>{if(!dynamic&&failed>0&&loaded===0)switchImagery();});
+    map.on('moveend',()=>{if(dynamic)dynamicImage();else{loaded=0;failed=0;}});
+    
     const bounds=L.latLngBounds([]);
     usable.forEach(layer=>{
       try{
@@ -133,8 +154,11 @@
         label.append(check,swatch,document.createTextNode(layer.title+(layer.clientVisible===false?' (draft)':'')));legend.append(label);
       }catch(e){status.textContent='A GIS layer could not be displayed: '+e.message;}
     });
-    if(bounds.isValid())map.fitBounds(bounds,{padding:[24,24],maxZoom:17});
-    const fit=document.createElement('button');fit.type='button';fit.className='btn btn-ghost btn-sm';fit.textContent='Fit property';fit.onclick=()=>{if(bounds.isValid())map.fitBounds(bounds,{padding:[24,24],maxZoom:17});};legend.append(fit);
+    if(bounds.isValid())map.fitBounds(bounds,{padding:[24,24],maxZoom:17});else map.setView([0,0],2);
+    base.addTo(map);
+    const fit=document.createElement('button');fit.type='button';fit.className='btn btn-ghost btn-sm';fit.textContent='Fit property';fit.onclick=()=>{if(bounds.isValid())map.fitBounds(bounds,{padding:[24,24],maxZoom:17});else map.setView([0,0],2);
+    base.addTo(map);};legend.append(fit);
+    fallbackControl=document.createElement('button');fallbackControl.type='button';fallbackControl.className='btn btn-ghost btn-sm';fallbackControl.textContent='Try alternate aerial imagery';fallbackControl.onclick=switchImagery;legend.append(fallbackControl);
     L.control.scale({imperial:true,metric:false}).addTo(map);
     requestAnimationFrame(()=>map.invalidateSize());
   }
