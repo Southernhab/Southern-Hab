@@ -41,13 +41,7 @@
   window.shcStorage      = firebase.storage();
   window.shcFunctions    = firebase.functions();
 
-  // Enable Firestore persistence for offline resilience in the portal SPA
-  window.shcDb.enablePersistence({ synchronizeTabs: true }).catch(function (e) {
-    // FAILED_PRECONDITION: multiple tabs; UNIMPLEMENTED: browser not supported
-    if (e.code !== 'failed-precondition' && e.code !== 'unimplemented') {
-      console.warn('Firestore persistence error:', e.code);
-    }
-  });
+  // Use the default memory-only Firestore cache for private reports and requests.
 
   // Point to emulators when running locally (localhost only)
   if (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
