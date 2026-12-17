@@ -215,10 +215,9 @@ service cloud.firestore {
           || clientCanAccessRecord(resource.data)
         );
 
-      allow create: if isAuthenticated()
-        && isClient()
-        && clientCanAccess(request.resource.data.clientId)
-        && request.resource.data.userId == uid();
+      // Client responses are written by the validated submitProjectAction
+      // Cloud Function transaction, not directly by a client.
+      allow create: if isStaff();
 
       allow update, delete: if isAdmin();
     }

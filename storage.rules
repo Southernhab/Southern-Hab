@@ -35,6 +35,8 @@ service firebase.storage {
     function isAllowedMime() {
       return request.resource.contentType in [
         'application/pdf',
+        'application/msword',
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         'image/jpeg',
         'image/jpg',
         'image/png',
@@ -71,10 +73,38 @@ service firebase.storage {
       return isAllowedMime() && !isBlockedMime() && isWithinSizeLimit();
     }
 
+    // Property reports are always private at the object level. Clients use
+    // the authorized getSignedFileUrl function after explicit publication.
+    function isSafeReport(filename) {
+      return request.resource.size > 0 && isWithinSizeLimit() && (
+        (filename.matches('.*[.]pdf') && request.resource.contentType == 'application/pdf') ||
+        (filename.matches('.*[.]doc') && request.resource.contentType == 'application/msword') ||
+        (filename.matches('.*[.]docx') && request.resource.contentType == 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') ||
+        (filename.matches('.*[.](jpg|jpeg)') && request.resource.contentType == 'image/jpeg') ||
+        (filename.matches('.*[.]png') && request.resource.contentType == 'image/png') ||
+        (filename.matches('.*[.]webp') && request.resource.contentType == 'image/webp') ||
+        (filename.matches('.*[.]csv') && request.resource.contentType == 'text/csv') ||
+        (filename.matches('.*[.](json|geojson)') && request.resource.contentType == 'application/json') ||
+        (filename.matches('.*[.]kml') && request.resource.contentType == 'application/vnd.google-earth.kml+xml') ||
+        (filename.matches('.*[.]kmz') && request.resource.contentType == 'application/vnd.google-earth.kmz') ||
+        (filename.matches('.*[.]zip') && request.resource.contentType == 'application/zip')
+      );
+    }
+
+    match /documents/{clientId}/{propertyId}/{filename} {
+      allow read: if isAuthenticated() && isStaff();
+      allow create: if isAuthenticated() && isAdmin() && resource == null && isSafeReport(filename)
+        && request.resource.metadata.clientId == clientId
+        && request.resource.metadata.propertyId == propertyId
+        && request.resource.metadata.uploadedBy == uid();
+      allow update: if false;
+      allow delete: if isAuthenticated() && isAdmin();
+    }
+
     // ── Client documents ──────────────────────────────────────────────────
     // Path: clients/{clientId}/documents/{filename}
     match /clients/{clientId}/documents/{filename} {
-      allow read: if isAuthenticated() && (isStaff() || clientOwns(clientId));
+      allow read: if isAuthenticated() && isStaff();
       allow write: if isAuthenticated() && isAdmin() && isSafeUpload();
       allow delete: if isAdmin();
     }
@@ -98,7 +128,7 @@ service firebase.storage {
     // ── Reports ───────────────────────────────────────────────────────────
     // Path: clients/{clientId}/reports/{filename}
     match /clients/{clientId}/reports/{filename} {
-      allow read: if isAuthenticated() && (isStaff() || clientOwns(clientId));
+      allow read: if isAuthenticated() && isStaff();
       allow write: if isAuthenticated() && isAdmin() && isSafeUpload();
       allow delete: if isAdmin();
     }

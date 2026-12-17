@@ -300,6 +300,9 @@ exports.inviteClientUser = functions.https.onCall(async function (data, context)
   if (!clientDoc.exists) {
     throw new functions.https.HttpsError('not-found', 'Client not found.');
   }
+  if (clientDoc.data().status !== 'active') {
+    throw new functions.https.HttpsError('failed-precondition', 'Activate the client record before inviting anyone.');
+  }
 
   var userRecord;
   var isNew = false;
@@ -324,6 +327,9 @@ exports.inviteClientUser = functions.https.onCall(async function (data, context)
 
   // Build updated clientIds list (user may already have other clients)
   var existingClaims = userRecord.customClaims || {};
+  if (['super_admin', 'staff_admin', 'field_staff'].includes(existingClaims.role)) {
+    throw new functions.https.HttpsError('failed-precondition', 'This email is a staff account; do not replace its role with client access.');
+  }
   var existingClientIds = Array.isArray(existingClaims.clientIds) ? existingClaims.clientIds : [];
   var clientIds = Array.from(new Set([...existingClientIds, clientId]));
 
@@ -469,45 +475,111 @@ exports.enableUser = functions.https.onCall(async function (data, context) {
 });
 
 /**
+ * Record a client-owner response and update the project atomically.
+ */
+exports.submitProjectAction = functions.https.onCall(async function (data, context) {
+  if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'Authentication required.');
+  var claims = context.auth.token || {};
+  if (claims.role !== 'client_owner' || !Array.isArray(claims.clientIds)) {
+    throw new functions.https.HttpsError('permission-denied', 'Client owner access is required.');
+  }
+  var projectId = data && data.projectId;
+  var action = data && data.actionType;
+  if (typeof projectId !== 'string' || !/^[^/]{1,128}$/.test(projectId) || projectId === '.' || projectId === '..' ||
+      !['preliminary_approval', 'defer', 'request_proposal', 'question'].includes(action)) {
+    throw new functions.https.HttpsError('invalid-argument', 'A project and valid response are required.');
+  }
+  var comments = sanitize(data.comments, 2000);
+  var projectRef = db.collection('projects').doc(projectId);
+  var actionRef = db.collection('projectActions').doc();
+  await db.runTransaction(async function (tx) {
+    var project = await tx.get(projectRef);
+    if (!project.exists) throw new functions.https.HttpsError('not-found', 'Project not found.');
+    var p = project.data();
+    if (!p.clientVisible || p.status === 'draft' || p.status === 'archived' ||
+        !claims.clientIds.includes(p.clientId)) {
+      throw new functions.https.HttpsError('permission-denied', 'This project is not available for review.');
+    }
+    var client = await tx.get(db.collection('clients').doc(p.clientId));
+    var property = await tx.get(db.collection('properties').doc(p.propertyId));
+    var memberships = await tx.get(db.collection('clientUsers').where('userId', '==', context.auth.uid).where('clientId', '==', p.clientId));
+    var member = memberships.docs.find(function (d) {
+      return d.data().active === true && d.data().accessLevel === 'client_owner';
+    });
+    if (!client.exists || client.data().status !== 'active' || !property.exists ||
+        property.data().status !== 'active' || property.data().clientId !== p.clientId || !member) {
+      throw new functions.https.HttpsError('permission-denied', 'This client membership is not active.');
+    }
+    var timestamp = admin.firestore.FieldValue.serverTimestamp();
+    tx.set(actionRef, { projectId: projectId, clientId: p.clientId, clientUserId: member.id,
+      userId: context.auth.uid, actionType: action, comments: comments || null, createdAt: timestamp });
+    tx.update(projectRef, { clientReviewStatus: action, updatedAt: timestamp });
+  });
+  return { ok: true };
+});
+
+/**
  * getSignedFileUrl - authenticated. Returns a short-lived signed URL for a
  * Storage file the caller is authorized to access.
  */
 exports.getSignedFileUrl = functions.https.onCall(async function (data, context) {
   if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'Authentication required.');
-
-  var storagePath = sanitize(data.storagePath, 500);
-  if (!storagePath) throw new functions.https.HttpsError('invalid-argument', 'storagePath is required.');
-
-  // Verify the document exists and caller has access
-  var docId = data.documentId;
-  if (docId) {
-    var docSnap = await db.collection('documents').doc(docId).get();
-    if (!docSnap.exists) {
-      throw new functions.https.HttpsError('not-found', 'Document not found.');
-    }
-    var docData = docSnap.data();
-    var claims = context.auth.token || {};
-    var role = claims.role || '';
-    var isStaff = ['super_admin', 'staff_admin', 'field_staff'].includes(role);
-    var callerClientIds = Array.isArray(claims.clientIds) ? claims.clientIds : [];
-    var clientCanRead = callerClientIds.includes(docData.clientId) &&
-      docData.clientVisible === true &&
-      docData.documentStatus === 'published';
-
-    if (!isStaff && !clientCanRead) {
-      throw new functions.https.HttpsError('permission-denied', 'You do not have access to this document.');
-    }
+  // Never sign a caller-supplied arbitrary object path. Fetch its canonical
+  // path from the authorized Firestore document instead.
+  var docId = data && data.documentId;
+  if (typeof docId !== 'string' || !/^[^/]{1,128}$/.test(docId) || docId === '.' || docId === '..') {
+    throw new functions.https.HttpsError('invalid-argument', 'A valid document ID is required.');
+  }
+  var docSnap = await db.collection('documents').doc(docId).get();
+  if (!docSnap.exists) throw new functions.https.HttpsError('not-found', 'Document not found.');
+  var docData = docSnap.data();
+  var claims = context.auth.token || {};
+  var role = claims.role || '';
+  var isStaff = ['super_admin', 'staff_admin', 'field_staff'].includes(role);
+  var callerClientIds = Array.isArray(claims.clientIds) ? claims.clientIds : [];
+  var isClient = ['client_owner', 'client_viewer'].includes(role);
+  var clientCanRead = isClient && callerClientIds.includes(docData.clientId) &&
+    docData.clientVisible === true && docData.documentStatus === 'published';
+  if (!isStaff && !clientCanRead) {
+    throw new functions.https.HttpsError('permission-denied', 'You do not have access to this document.');
   }
 
+  var storagePath = docData.storagePath;
+  if (typeof storagePath !== 'string' || !storagePath || storagePath.length > 1024 ||
+      (data.storagePath !== undefined && data.storagePath !== storagePath)) {
+    throw new functions.https.HttpsError('permission-denied', 'The requested file does not match the document.');
+  }
+  // Accept the current property-scoped path and legacy document/report paths
+  // only when they are scoped to the record's actual client.
+  var pieces = storagePath.split('/');
+  var canonical = pieces.length === 4 && pieces[0] === 'documents' &&
+    pieces[1] === docData.clientId && pieces[2] === docData.propertyId && !!pieces[3];
+  var legacy = pieces.length === 4 && pieces[0] === 'clients' &&
+    pieces[1] === docData.clientId && ['documents', 'reports'].includes(pieces[2]) && !!pieces[3];
+  if (!canonical && !legacy) {
+    throw new functions.https.HttpsError('permission-denied', 'The document storage location is invalid.');
+  }
+  if (!isStaff && docData.propertyId) {
+    var prop = await db.collection('properties').doc(docData.propertyId).get();
+    if (!prop.exists || prop.data().clientId !== docData.clientId || prop.data().status !== 'active') {
+      throw new functions.https.HttpsError('permission-denied', 'The property is not available.');
+    }
+  }
+  if (!isStaff) {
+    var client = await db.collection('clients').doc(docData.clientId).get();
+    if (!client.exists || client.data().status !== 'active') {
+      throw new functions.https.HttpsError('permission-denied', 'The client record is not active.');
+    }
+  }
   var file = storage.bucket().file(storagePath);
   var [exists] = await file.exists();
   if (!exists) throw new functions.https.HttpsError('not-found', 'File not found in storage.');
-
   var [url] = await file.getSignedUrl({
+    version: 'v4',
     action: 'read',
-    expires: Date.now() + 60 * 60 * 1000  // 1 hour
+    responseDisposition: 'attachment',
+    expires: Date.now() + 15 * 60 * 1000
   });
-
   return { ok: true, url: url };
 });
 
@@ -544,7 +616,30 @@ exports.publishRecord = functions.https.onCall(async function (data, context) {
     updates.publishedAt = admin.firestore.FieldValue.serverTimestamp();
   }
 
-  await db.collection(collection).doc(docId).update(updates);
+  if (collection === 'projects') {
+    var projectRef = db.collection('projects').doc(docId);
+    var internalRef = db.collection('projectsInternal').doc(docId);
+    await db.runTransaction(async function (tx) {
+      var project = await tx.get(projectRef), internal = await tx.get(internalRef);
+      if (!project.exists) throw new functions.https.HttpsError('not-found', 'Project not found.');
+      var p = project.data(), privateData = internal.exists ? internal.data() : {};
+      if (p.status === 'draft' || p.status === 'archived') {
+        throw new functions.https.HttpsError('failed-precondition', 'Move the project out of draft or archive status before publishing.');
+      }
+      if (privateData.staffDescription === undefined && p.description !== undefined) privateData.staffDescription = p.description;
+      if (privateData.serviceDetails === undefined) privateData.serviceDetails = p.serviceDetails || p.service_details || {};
+      if (privateData.projectMap === undefined) privateData.projectMap = p.projectMap || p.project_map || {};
+      updates.description = p.clientNotes || '';
+      updates.client_visible = true;
+      ['serviceDetails', 'service_details', 'projectMap', 'project_map'].forEach(function (key) {
+        updates[key] = admin.firestore.FieldValue.delete();
+      });
+      tx.set(internalRef, privateData, { merge: true });
+      tx.update(projectRef, updates);
+    });
+  } else {
+    await db.collection(collection).doc(docId).update(updates);
+  }
   await writeAudit('PUBLISH', collection, docId, context.auth.uid, {});
   return { ok: true };
 });
@@ -562,14 +657,20 @@ exports.unpublishRecord = functions.https.onCall(async function (data, context) 
 
   var docId = sanitize(data.docId, 128);
   var collection = data.collection;
-  if (!docId || !collection) throw new functions.https.HttpsError('invalid-argument', 'collection and docId required.');
+  var allowed = ['documents', 'projects', 'budgets', 'arcgisMaps', 'wildlifeSurveys',
+                 'harvestRecords', 'workHistory', 'monitoringRecords', 'photographs'];
+  if (!docId || !allowed.includes(collection)) throw new functions.https.HttpsError('invalid-argument', 'Valid collection and document ID required.');
 
   var updates = {
     clientVisible: false,
     updatedAt: admin.firestore.FieldValue.serverTimestamp(),
     updatedBy: context.auth.uid
   };
-  if (collection === 'documents') updates.documentStatus = 'internal';
+  if (collection === 'documents') {
+    updates.documentStatus = 'draft';
+    updates.publishedAt = null;
+  }
+  if (collection === 'projects') updates.client_visible = false;
 
   await db.collection(collection).doc(docId).update(updates);
   await writeAudit('UNPUBLISH', collection, docId, context.auth.uid, {});
