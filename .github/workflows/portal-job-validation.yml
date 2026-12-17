@@ -1,0 +1,28 @@
+name: Validate private portal request transport
+on:
+  pull_request:
+    paths:
+      - 'functions/**'
+      - 'portal/**'
+      - 'admin/**'
+      - 'firestore.rules'
+      - 'scripts/test-portal-job.cjs'
+      - '.github/workflows/portal-job-validation.yml'
+permissions:
+  contents: read
+jobs:
+  private-transport:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: node --check functions/index.js && node --check functions/portal-job.js && node --check portal/lib/portal-job.js && node --check portal/lib/api.js
+      - run: npm install --no-save --ignore-scripts firebase-admin@12 firebase@10.12.2 @firebase/rules-unit-testing@3 firebase-tools@14
+      - run: npx firebase emulators:exec --project demo-shc-portal-job --only firestore "node scripts/test-portal-job.cjs"

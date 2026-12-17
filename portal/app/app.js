@@ -679,8 +679,7 @@
           btn.disabled = true;
           btn.textContent = 'Preparing\u2026';
           try {
-            var deadline; var pending=api.getDocumentUrl(btn.dataset.docId);
-            var url; try { url=await Promise.race([pending,new Promise(function(_,reject){deadline=setTimeout(function(){reject(new Error('Download timed out. Please retry or contact SHC.'));},35000);})]); } finally {clearTimeout(deadline);}
+            var url=await api.getDocumentUrl(btn.dataset.docId,function(progress){btn.textContent='Downloading '+progress+'%';});
             var a = document.createElement('a');
             a.href = url; a.download = btn.dataset.docName || 'document';
             document.body.appendChild(a); a.click(); document.body.removeChild(a);

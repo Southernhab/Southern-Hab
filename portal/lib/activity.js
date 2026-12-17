@@ -4,7 +4,7 @@ const TYPES=['Food plot planting','Prescribed burning','Herbicide treatment','Ti
 const DETAILS=['Seed blend, seeding rate and fertilizer','Burn unit and conditions observed','Product, application rate and method','Stand, contractor and work completed','Product and application rate','Equipment and coverage','Work performed and equipment','Species, count and observations','Road segment and repairs','Additional details'];
 const statusLabel={pending:'Pending SHC review',clarification:'Information requested',approved:'Approved property record',rejected:'Not approved'};
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const call=async data=>(await window.shcFunctions.httpsCallable('landownerActivity')(data)).data;
+const call=data=>window.shcPortalRequest('activity',data);
 const btn=(text,cls='btn-primary')=>'<button type="button" class="btn '+cls+'">'+esc(text)+'</button>';
 const field=(label,html)=>'<label style="display:grid;gap:5px;font-weight:600;font-size:14px">'+label+html+'</label>';
 const input=(name,value='',attrs='')=>'<input name="'+name+'" value="'+esc(value)+'" '+attrs+' style="width:100%;padding:10px;border:1px solid #c7cfc3;border-radius:5px;font:inherit">';
@@ -32,10 +32,10 @@ function bindDynamic(form){form.elements.type.addEventListener('change',()=>{for
 async function jpeg(file){
  if(file.size>30*1024*1024)throw Error('Photo too large (30 MB maximum).');
  const image=await createImageBitmap(file);try{
-  const canvas=document.createElement('canvas'), scale=Math.min(1,1400/Math.max(image.width,image.height));
+  const canvas=document.createElement('canvas'), scale=Math.min(1,1000/Math.max(image.width,image.height));
   canvas.width=Math.max(1,Math.round(image.width*scale));canvas.height=Math.max(1,Math.round(image.height*scale));
   const ctx=canvas.getContext('2d');ctx.fillStyle='white';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(image,0,0,canvas.width,canvas.height);
-  for(let q=.82;q>=.32;q-=.1){const s=canvas.toDataURL('image/jpeg',q).split(',')[1];if(s&&s.length<=420000)return s;}
+  for(let q=.82;q>=.32;q-=.1){const s=canvas.toDataURL('image/jpeg',q).split(',')[1];if(s&&s.length<=195000)return s;}
   throw Error('Photo too detailed. Select a smaller image.');
  }finally{image.close();}
 }

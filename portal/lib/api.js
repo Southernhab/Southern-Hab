@@ -401,8 +401,7 @@ getMyProperties: async function () {
       if (!validActions.includes(actionType)) throw new Error('Invalid action type.');
       // One server-side transaction validates the client membership and records
       // both the response and its project status, or neither.
-      var submit = fns.httpsCallable('submitProjectAction', { timeout: 20000 });
-      return (await submit({ projectId: projectId, actionType: actionType, comments: comments || '' })).data;
+      return window.shcPortalRequest('projectAction', {projectId:projectId,actionType:actionType,comments:comments||''});
     },
 
     // ── Work history ──────────────────────────────────────────────────────────
@@ -477,25 +476,27 @@ getMyProperties: async function () {
     },
 
     // Request a signed download URL for a document (via Cloud Function)
-    getDocumentUrl: async function (documentId) {
+    getDocumentUrl: async function (documentId, onProgress) {
       var docSnap = await db.collection('documents').doc(documentId).get();
       if (!docSnap.exists) throw new Error('Document not found.');
       var storagePath = docSnap.data().storagePath;
       if (!storagePath) throw new Error('Document has no storage path.');
 
-      var getUrl = fns.httpsCallable('getSignedFileUrl', { timeout: 20000 });
-      var result = await getUrl({ documentId: documentId, storagePath: storagePath });
-      var info = result.data;
+      var getUrl = data => window.shcPortalRequest('download',data);
+      var started = Date.now();
+      var info = await getUrl({ documentId: documentId, storagePath: storagePath });
       if (info.url) return info.url;
       if (info.mode !== 'chunked' || !Number.isSafeInteger(info.size) || info.size < 1 ||
-          info.size > 50 * 1024 * 1024 || info.chunkSize !== 4 * 1024 * 1024 ||
+          info.size > 50 * 1024 * 1024 || info.chunkSize !== 512 * 1024 ||
           !/^\d+$/.test(info.generation)) throw new Error('Invalid download response.');
       var parts = [];
       for (var offset = 0; offset < info.size; offset += info.chunkSize) {
+        if(Date.now()-started>300000)throw new Error('File download took too long. Retry or contact SHC.');
+        if(onProgress)onProgress(Math.floor(offset/info.size*100));
         var response = await getUrl({ documentId: documentId, storagePath: storagePath,
           offset: offset, generation: info.generation });
-        if (response.data.offset !== offset) throw new Error('Unexpected download chunk.');
-        var binary = atob(response.data.bytes);
+        if (response.offset !== offset) throw new Error('Unexpected download chunk.');
+        var binary = atob(response.bytes);
         if (binary.length !== Math.min(info.chunkSize, info.size - offset)) throw new Error('Incomplete file; retry download.');
         var bytes = new Uint8Array(binary.length);
         for (var i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
@@ -1023,35 +1024,7 @@ getMyProperties: async function () {
       },
 
       getAdminDocumentUrl: async function (documentId) {
-        // Staff storage reads are already enforced by the deployed Storage
-        // Rules. Fetch authenticated bytes, not a persistent download token.
-        var docSnap = await db.collection('documents').doc(documentId).get();
-        if (!docSnap.exists) throw new Error('Document not found.');
-        var record = docSnap.data();
-        var storagePath = record.storagePath;
-        var pieces = typeof storagePath === 'string' ? storagePath.split('/') : [];
-        var canonical = pieces.length === 4 && pieces[0] === 'documents' &&
-          pieces[1] === record.clientId && pieces[2] === record.propertyId && !!pieces[3];
-        var legacy = pieces.length === 4 && pieces[0] === 'clients' &&
-          pieces[1] === record.clientId && ['documents', 'reports'].includes(pieces[2]) && !!pieces[3];
-        if (!canonical && !legacy) throw new Error('Invalid document storage location.');
-        try {
-          var timeout;
-          var direct = import('https://www.gstatic.com/firebasejs/10.12.2/firebase-storage.js').then(function (sdk) {
-            return sdk.getBlob(storage.ref().child(storagePath), 50 * 1024 * 1024);
-          });
-          var deadline = new Promise(function (_, reject) {
-            timeout = setTimeout(function () { reject(new Error('Storage read timed out.')); }, 15000);
-          });
-          var blob;
-          try { blob = await Promise.race([direct, deadline]); }
-          finally { clearTimeout(timeout); }
-          if (!blob.size) throw new Error('Empty file.');
-          return URL.createObjectURL(new Blob([blob], { type: 'application/octet-stream' }));
-        } catch (directErr) {
-          console.warn('Authenticated staff storage read failed:', directErr.code || directErr.message);
-          return await window.shcApi.getDocumentUrl(documentId);
-        }
+        return await window.shcApi.getDocumentUrl(documentId);
       },
       // ── Audit log ────────────────────────────────────────────────────────────
       getAuditLog: async function (opts) {
@@ -1072,13 +1045,11 @@ getMyProperties: async function () {
 
       // ── Publish / unpublish (via Cloud Function) ──────────────────────────────
       publishRecord: async function (collection, docId) {
-        var fn = fns.httpsCallable('publishRecord');
-        return (await fn({ collection: collection, docId: docId })).data;
+        return window.shcPortalRequest('publish',{collection,docId});
       },
 
       unpublishRecord: async function (collection, docId) {
-        var fn = fns.httpsCallable('unpublishRecord');
-        return (await fn({ collection: collection, docId: docId })).data;
+        return window.shcPortalRequest('unpublish',{collection,docId});
       }
 
     }

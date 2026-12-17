@@ -11,7 +11,7 @@ await page.evaluate(()=>{
  window.calls=[];window.role='client_owner';window.status='pending';window.item=null;
  window.shcFirebaseAuth={currentUser:{uid:'owner',getIdTokenResult:async()=>({claims:{role:window.role}})}};
  window.shcApi={getMaps:async()=>[{id:'plot',title:'Food plot',clientVisible:true}],staff:{getMapLayers:async()=>[{id:'plot',title:'Food plot',active:true,clientVisible:true}],getAllProperties:async()=>[{id:'p',name:'Property'}]}};
- window.shcFunctions={httpsCallable:()=>async d=>{window.calls.push(d);if(d.action==='submit'){window.item={id:d.id,propertyId:'p',propertyName:'Property',values:d.values,status:'pending',version:1,photoIds:[],submitterUid:'owner'};return {data:{ok:true}};} if(d.action==='review'){window.item.status=d.decision==='approve'?'approved':'clarification';return {data:{ok:true}};}if(d.action==='detail')return {data:{item:window.item,history:[]}};return {data:{items:window.item?[window.item]:[],canSubmit:true}};}};
+ window.shcPortalRequest=async (kind,d)=>{window.calls.push(d);if(d.action==='submit'){window.item={id:d.id,propertyId:'p',propertyName:'Property',values:d.values,status:'pending',version:1,photoIds:[],submitterUid:'owner'};return {ok:true};} if(d.action==='review'){window.item.status=d.decision==='approve'?'approved':'clarification';return {ok:true};}if(d.action==='detail')return {item:window.item,history:[]};return {items:window.item?[window.item]:[],canSubmit:true};};
 });
 await page.addScriptTag({path:path.resolve(__dirname,'../portal/lib/activity.js')});
 await page.evaluate(()=>window.shcActivity.owner(document.querySelector('#root'),'p',true,window.shcApi));
