@@ -574,13 +574,42 @@ exports.getSignedFileUrl = functions.https.onCall(async function (data, context)
   var file = storage.bucket().file(storagePath);
   var [exists] = await file.exists();
   if (!exists) throw new functions.https.HttpsError('not-found', 'File not found in storage.');
-  var [url] = await file.getSignedUrl({
-    version: 'v4',
-    action: 'read',
-    responseDisposition: 'attachment',
-    expires: Date.now() + 15 * 60 * 1000
-  });
-  return { ok: true, url: url };
+  // Secure bounded fallback for runtimes whose service account cannot sign URLs.
+  // Every chunk goes through exactly the same authorization checks above.
+  var chunkLimit = 4 * 1024 * 1024;
+  var fileLimit = 50 * 1024 * 1024;
+  if (data.offset === undefined) {
+    try {
+      var [url] = await file.getSignedUrl({
+        version: 'v4',
+        action: 'read',
+        responseDisposition: 'attachment',
+        expires: Date.now() + 15 * 60 * 1000
+      });
+      return { ok: true, url: url };
+    } catch (err) {
+      console.warn('Document URL signing unavailable; using authenticated download.', err.code || 'unknown');
+    }
+  }
+  var [metadata] = await file.getMetadata();
+  var size = Number(metadata.size);
+  var generation = String(metadata.generation || '');
+  if (!Number.isSafeInteger(size) || size < 1 || size > fileLimit || !/^\d+$/.test(generation)) {
+    throw new functions.https.HttpsError('failed-precondition', 'File is not eligible for authenticated download.');
+  }
+  if (data.offset === undefined) {
+    return { ok: true, mode: 'chunked', size: size, generation: generation, chunkSize: chunkLimit };
+  }
+  if (!Number.isSafeInteger(data.offset) || data.offset < 0 || data.offset >= size ||
+      data.offset % chunkLimit !== 0 || data.generation !== generation) {
+    throw new functions.https.HttpsError('invalid-argument', 'Invalid file chunk or file changed; retry download.');
+  }
+  var length = Math.min(chunkLimit, size - data.offset);
+  // Pin to the authorized object's generation to avoid mixing file versions.
+  var versioned = storage.bucket().file(storagePath, { generation: generation });
+  var [buffer] = await versioned.download({ start: data.offset, end: data.offset + length - 1, validation: false });
+  if (buffer.length !== length) throw new functions.https.HttpsError('data-loss', 'Incomplete file; retry download.');
+  return { ok: true, offset: data.offset, bytes: buffer.toString('base64') };
 });
 
 /**

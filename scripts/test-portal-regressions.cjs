@@ -70,22 +70,22 @@ function makeDb(seed = {}) {
   };
   return db;
 }
-function loadApi(db) {
+function loadApi(db, callable) {
   const files = new Map(), calls = [];
   const storage = {ref:()=>({child:key=>({
     put: async (file,meta)=>files.set(key,{file,meta}),
     delete: async ()=>files.delete(key)
   })})};
-  const window={shcDb:db,shcStorage:storage,shcFunctions:{httpsCallable:name=>async payload=>{calls.push({name,payload});return {data:{ok:true}};}},shcFirebaseAuth:{currentUser:{uid:'staff'}}};
+  const window={shcDb:db,shcStorage:storage,shcFunctions:{httpsCallable:name=>async payload=>{calls.push({name,payload});return {data:callable?await callable(name,payload):{ok:true}};}},shcFirebaseAuth:{currentUser:{uid:'staff'}}};
   const firebase={firestore:{FieldValue:{serverTimestamp:()=>stamp,delete:()=>DEL},FieldPath:{documentId:()=>'__name__'}}};
-  vm.runInNewContext(fs.readFileSync(path.join(root,'portal/lib/api.js'),'utf8'),{window,firebase,console,Intl});
+  vm.runInNewContext(fs.readFileSync(path.join(root,'portal/lib/api.js'),'utf8'),{window,firebase,console,Intl,URL,Blob,atob,Uint8Array});
   return {api:window.shcApi,files,calls};
 }
-function loadFunctions(db) {
+function loadFunctions(db, signingFailure = false) {
   const signed=[];
   class HttpsError extends Error {constructor(code,msg){super(msg);this.code=code;}}
   const admin={initializeApp(){},firestore:()=>db,storage:()=>({bucket:()=>({file:key=>({
-    exists:async()=>[true],getSignedUrl:async opts=>{signed.push({key,opts});return ['test-signed-url'];}
+    exists:async()=>[true],getSignedUrl:async opts=>{signed.push({key,opts});if(signingFailure) throw Error('signing unavailable');return ['test-signed-url'];},getMetadata:async()=>[{size:'5',generation:'123'}],download:async()=>[Buffer.from('hello')]
   })})}),auth:()=>({})};
   admin.firestore.FieldValue={serverTimestamp:()=>stamp,delete:()=>DEL};
   const functions={config:()=>({shc:{}}),https:{onCall:fn=>fn,onRequest:fn=>fn,HttpsError}};
@@ -199,4 +199,20 @@ test('client owner response updates action and review together, denies viewer an
   db.rejectWrite='projects/proj';
   await assert.rejects(f.submitProjectAction({projectId:'proj',actionType:'defer'},owner));
   assert.equal(Array.from(db.records.keys()).filter(k=>k.startsWith('projectActions/')).length,1);
+});
+
+test('authenticated fallback returns only authorized bounded chunks and reconstructs the file',async()=>{
+  const db=makeDb({...ownRecords,'documents/d1':{clientId:'c1',propertyId:'p1',storagePath:'documents/c1/p1/one.pdf',clientVisible:true,documentStatus:'published'},'documents/d2':{clientId:'c1',propertyId:'p1',storagePath:'documents/c1/p1/two.docx',clientVisible:false,documentStatus:'draft'}});
+  const {exports:f}=loadFunctions(db,true);
+  const info=await f.getSignedFileUrl({documentId:'d1'},owner);
+  assert.equal(info.mode,'chunked');assert.equal(info.size,5);
+  await assert.rejects(f.getSignedFileUrl({documentId:'d2',offset:0,generation:'123'},owner),{code:'permission-denied'});
+  await assert.rejects(f.getSignedFileUrl({documentId:'d1',offset:1,generation:'123'},owner),{code:'invalid-argument'});
+  await assert.rejects(f.getSignedFileUrl({documentId:'d1',offset:0,generation:'999'},owner),{code:'invalid-argument'});
+  await assert.rejects(f.getSignedFileUrl({documentId:'d1',offset:-1,generation:'123'},staff),{code:'invalid-argument'});
+  const {api}=loadApi(db,async(name,payload)=>f[name](payload,staff));
+  const url=await api.staff.getAdminDocumentUrl('d2');
+  assert.equal(await (await fetch(url)).text(),'hello');URL.revokeObjectURL(url);
+  db.records.set('clients/c1',{status:'inactive'});
+  await assert.rejects(f.getSignedFileUrl({documentId:'d1',offset:0,generation:'123'},owner),{code:'permission-denied'});
 });
