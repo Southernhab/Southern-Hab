@@ -477,7 +477,7 @@ exports.enableUser = functions.https.onCall(async function (data, context) {
 /**
  * Record a client-owner response and update the project atomically.
  */
-exports.submitProjectAction = functions.https.onCall(async function (data, context) {
+async function submitProjectAction(data, context) {
   if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'Authentication required.');
   var claims = context.auth.token || {};
   if (claims.role !== 'client_owner' || !Array.isArray(claims.clientIds)) {
@@ -491,8 +491,10 @@ exports.submitProjectAction = functions.https.onCall(async function (data, conte
   }
   var comments = sanitize(data.comments, 2000);
   var projectRef = db.collection('projects').doc(projectId);
-  var actionRef = db.collection('projectActions').doc();
+  var actionRef = context.portalJob ? db.collection('projectActions').doc(context.requestId) : db.collection('projectActions').doc();
   await db.runTransaction(async function (tx) {
+    var priorAction = context.portalJob ? await tx.get(actionRef) : null;
+    if(priorAction && priorAction.exists){if(priorAction.data().userId!==context.auth.uid||priorAction.data().projectId!==projectId)throw new functions.https.HttpsError('permission-denied','Request already used.');return;}
     var project = await tx.get(projectRef);
     if (!project.exists) throw new functions.https.HttpsError('not-found', 'Project not found.');
     var p = project.data();
@@ -516,13 +518,14 @@ exports.submitProjectAction = functions.https.onCall(async function (data, conte
     tx.update(projectRef, { clientReviewStatus: action, updatedAt: timestamp });
   });
   return { ok: true };
-});
+}
+exports.submitProjectAction = functions.https.onCall(submitProjectAction);
 
 /**
  * getSignedFileUrl - authenticated. Returns a short-lived signed URL for a
  * Storage file the caller is authorized to access.
  */
-exports.getSignedFileUrl = functions.https.onCall(async function (data, context) {
+async function getSignedFileUrl(data, context) {
   if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'Authentication required.');
   // Never sign a caller-supplied arbitrary object path. Fetch its canonical
   // path from the authorized Firestore document instead.
@@ -567,8 +570,9 @@ exports.getSignedFileUrl = functions.https.onCall(async function (data, context)
   }
   if (!isStaff) {
     var client = await db.collection('clients').doc(docData.clientId).get();
-    if (!client.exists || client.data().status !== 'active') {
-      throw new functions.https.HttpsError('permission-denied', 'The client record is not active.');
+    var memberships = await db.collection('clientUsers').where('userId','==',context.auth.uid).where('clientId','==',docData.clientId).get();
+    if (!client.exists || client.data().status !== 'active' || !memberships.docs.some(m => m.data().active === true && m.data().accessLevel === role)) {
+      throw new functions.https.HttpsError('permission-denied', 'The client membership is not active.');
     }
   }
   var file = storage.bucket().file(storagePath);
@@ -576,9 +580,9 @@ exports.getSignedFileUrl = functions.https.onCall(async function (data, context)
   if (!exists) throw new functions.https.HttpsError('not-found', 'File not found in storage.');
   // Secure bounded fallback for runtimes whose service account cannot sign URLs.
   // Every chunk goes through exactly the same authorization checks above.
-  var chunkLimit = 4 * 1024 * 1024;
+  var chunkLimit = context.portalJob ? 512 * 1024 : 4 * 1024 * 1024;
   var fileLimit = 50 * 1024 * 1024;
-  if (data.offset === undefined) {
+  if (data.offset === undefined && !context.portalJob) {
     try {
       var [url] = await file.getSignedUrl({
         version: 'v4',
@@ -610,14 +614,15 @@ exports.getSignedFileUrl = functions.https.onCall(async function (data, context)
   var [buffer] = await versioned.download({ start: data.offset, end: data.offset + length - 1, validation: false });
   if (buffer.length !== length) throw new functions.https.HttpsError('data-loss', 'Incomplete file; retry download.');
   return { ok: true, offset: data.offset, bytes: buffer.toString('base64') };
-});
+}
+exports.getSignedFileUrl = functions.https.onCall(getSignedFileUrl);
 
 /**
  * publishRecord - staff only. Flips clientVisible to true and sets publishedAt.
  * Supported collections: documents, projects, budgets, arcgisMaps, wildlifeSurveys,
  *   harvestRecords, workHistory, monitoringRecords, photographs
  */
-exports.publishRecord = functions.https.onCall(async function (data, context) {
+async function publishRecord(data, context) {
   if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'Authentication required.');
 
   var callerRole = (context.auth.token && context.auth.token.role) || '';
@@ -671,12 +676,13 @@ exports.publishRecord = functions.https.onCall(async function (data, context) {
   }
   await writeAudit('PUBLISH', collection, docId, context.auth.uid, {});
   return { ok: true };
-});
+}
+exports.publishRecord = functions.https.onCall(publishRecord);
 
 /**
  * unpublishRecord - staff only. Sets clientVisible to false.
  */
-exports.unpublishRecord = functions.https.onCall(async function (data, context) {
+async function unpublishRecord(data, context) {
   if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'Authentication required.');
 
   var callerRole = (context.auth.token && context.auth.token.role) || '';
@@ -704,7 +710,8 @@ exports.unpublishRecord = functions.https.onCall(async function (data, context) 
   await db.collection(collection).doc(docId).update(updates);
   await writeAudit('UNPUBLISH', collection, docId, context.auth.uid, {});
   return { ok: true };
-});
+}
+exports.unpublishRecord = functions.https.onCall(unpublishRecord);
 
 // Landowner activity reporting: server-controlled records and immutable history.
 const activityService = require('./activity')({
@@ -713,3 +720,17 @@ const activityService = require('./activity')({
   notify: sendEmailNotification
 });
 exports.landownerActivity = functions.https.onCall((data, context) => activityService.run(data, context));
+
+// Firestore background invocation keeps existing organization ingress policies intact.
+const portalJobWorker=require('./portal-job')({
+ db,auth,timestamp:()=>admin.firestore.FieldValue.serverTimestamp(),
+ handlers:{activity:(data,context)=>activityService.run(data,context),download:getSignedFileUrl,
+  projectAction:submitProjectAction,publish:publishRecord,unpublish:unpublishRecord}
+});
+exports.portalJobWorker=functions.runWith({timeoutSeconds:120,memory:'256MB',maxInstances:10}).firestore
+ .document('portalJobs/{uid}').onWrite(async(change,context)=>{
+  if(!change.after.exists)return;
+  const d=change.after.data();
+  if(d.status!=='queued'||(change.before.exists&&change.before.data().requestId===d.requestId))return;
+  await portalJobWorker.process(change.after.ref,context.params.uid,d.requestId);
+ });
