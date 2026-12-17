@@ -1,0 +1,41 @@
+name: Diagnose portal file retrieval
+on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/diagnose-portal-download.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Classify recent retrieval errors without exposing private log data
+        env:
+          CLOUD_PROJECT: ${{ secrets.FIREBASE_PROJECT_ID }}
+        run: |
+          set -euo pipefail
+          gcloud functions logs read getSignedFileUrl --project "$CLOUD_PROJECT" --region us-central1 --limit 50 --format=json > "$RUNNER_TEMP/download-logs.json"
+          python - <<'PY'
+          import json, os
+          entries = json.load(open(os.path.join(os.environ["RUNNER_TEMP"], "download-logs.json")))
+          txt = json.dumps(entries).lower()
+          print("Log entries:", len(entries))
+          for name, terms in [
+              ("IAM signing permission", ["iam.serviceaccounts.signblob", "permission 'iam.serviceaccounts.signblob'"]),
+              ("Signing credentials", ["cannot sign data", "signblob", "private key"]),
+              ("IAM Credentials API", ["iamcredentials.googleapis.com", "iam service account credentials api"]),
+              ("Storage bucket", ["bucket name", "no such bucket", "bucket does not exist"]),
+              ("Storage object permission", ["storage.objects.get", "does not have storage.objects"]),
+              ("Missing file", ["file not found", "no such object", "not-found"]),
+              ("Unhandled error", ["unhandled error", "internal error"]),
+          ]:
+              print(name + ": " + ("detected" if any(term in txt for term in terms) else "not detected"))
+          PY
