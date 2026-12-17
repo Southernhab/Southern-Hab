@@ -39,3 +39,32 @@ jobs:
           ]:
               print(name + ": " + ("detected" if any(term in txt for term in terms) else "not detected"))
           PY
+
+      - name: Inspect deployed download configuration (read only)
+        env:
+          CLOUD_PROJECT: ${{ secrets.FIREBASE_PROJECT_ID }}
+        run: |
+          set +e
+          echo '--- Function invoker configuration ---'
+          gcloud functions get-iam-policy getSignedFileUrl --project "$CLOUD_PROJECT" --region us-central1 --format=json > "$RUNNER_TEMP/shc-invoker.json"
+          python - <<'PY'
+          import json,os
+          try:
+            d=json.load(open(os.path.join(os.environ['RUNNER_TEMP'],'shc-invoker.json')))
+            print('Callable public ingress:',any(b.get('role')=='roles/cloudfunctions.invoker' and 'allUsers' in b.get('members',[]) for b in d.get('bindings',[])))
+          except Exception: print('Function IAM policy unavailable')
+          PY
+          echo '--- Bucket CORS configuration ---'
+          gcloud storage buckets describe "gs://${CLOUD_PROJECT}.firebasestorage.app" --project "$CLOUD_PROJECT" --format='json(cors)' || true
+          echo '--- Classify recent Cloud Logging entries ---'
+          gcloud logging read 'resource.type="cloud_function" AND resource.labels.function_name="getSignedFileUrl"' --project "$CLOUD_PROJECT" --freshness=2h --limit=100 --format=json > "$RUNNER_TEMP/shc-runtime.json"
+          python - <<'PY'
+          import json,os
+          try:
+            rows=json.load(open(os.path.join(os.environ['RUNNER_TEMP'],'shc-runtime.json')))
+            print('Recent function entries:',len(rows))
+            txt=json.dumps(rows).lower()
+            for label,term in [('SignBlob','signblob'),('Bucket not found','no such bucket'),('Object permission','storage.objects.get'),('Forbidden','permission_denied'),('CORS','cors'),('Unhandled','unhandled error'),('Status 403','403')]:
+              print(label+': '+str(term in txt))
+          except Exception: print('Cloud Logging entries unavailable')
+          PY
