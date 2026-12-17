@@ -18,10 +18,11 @@
   var FieldValue = firebase.firestore.FieldValue;
 
   // ── Formatting ─────────────────────────────────────────────────────────────
-  function formatCurrency(valueCentsOrDollars) {
-    if (valueCentsOrDollars === null || valueCentsOrDollars === undefined) return ' - ';
-    // Values > 10000 are assumed to be cents; values <= 10000 are dollars (legacy tolerance)
-    var dollars = valueCentsOrDollars > 10000 ? valueCentsOrDollars / 100 : Number(valueCentsOrDollars);
+  // All callers pass dollars; convert explicitly at the database boundary.
+  function formatCurrency(valueDollars) {
+    if (valueDollars === null || valueDollars === undefined || valueDollars === '') return ' - ';
+    var dollars = Number(valueDollars);
+    if (!Number.isFinite(dollars)) return ' - ';
     return new Intl.NumberFormat('en-US', {
       style: 'currency', currency: 'USD', minimumFractionDigits: 0, maximumFractionDigits: 0
     }).format(dollars);
@@ -305,35 +306,13 @@ getMyProperties: async function () {
 
     // ── Submit a project action (client preliminary approval, defer, etc.) ─────
     submitProjectAction: async function (projectId, actionType, comments) {
-      var user = window.shcFirebaseAuth.currentUser;
-      if (!user) throw new Error('Not authenticated.');
-
+      if (!window.shcFirebaseAuth.currentUser) throw new Error('Not authenticated.');
       var validActions = ['preliminary_approval', 'defer', 'request_proposal', 'question'];
       if (!validActions.includes(actionType)) throw new Error('Invalid action type.');
-
-      // Find the clientUser record for the current user
-      var cuSnap = await db.collection('clientUsers').where('userId', '==', user.uid).where('active', '==', true).limit(1).get();
-      var clientUserId = cuSnap.docs[0] ? cuSnap.docs[0].id : null;
-
-      // Read project to get clientId
-      var projDoc = await db.collection('projects').doc(projectId).get();
-      if (!projDoc.exists) throw new Error('Project not found.');
-
-      await db.collection('projectActions').add({
-        projectId:     projectId,
-        clientId:      projDoc.data().clientId,
-        clientUserId:  clientUserId,
-        userId:        user.uid,
-        actionType:    actionType,
-        comments:      comments || null,
-        createdAt:     now()
-      });
-
-      // Update project clientReviewStatus
-      await db.collection('projects').doc(projectId).update({
-        clientReviewStatus: actionType,
-        updatedAt: now()
-      });
+      // One server-side transaction validates the client membership and records
+      // both the response and its project status, or neither.
+      var submit = fns.httpsCallable('submitProjectAction');
+      return (await submit({ projectId: projectId, actionType: actionType, comments: comments || '' })).data;
     },
 
     // ── Work history ──────────────────────────────────────────────────────────
@@ -559,7 +538,7 @@ getMyProperties: async function () {
       getAllClients: async function () {
         var snap = await db.collection('clients').orderBy('displayName').get();
         return snapToArr(snap).map(function (d) {
-          return { ...d, display_name: d.displayName, primary_contact_name: d.primaryContactName };
+          return { ...d, legal_name: d.legalName, display_name: d.displayName, primary_contact_name: d.primaryContactName };
         });
       },
 
@@ -584,9 +563,9 @@ getMyProperties: async function () {
       updateClient: async function (id, data) {
         var user = window.shcFirebaseAuth.currentUser;
         var update = {};
-        if (data.legal_name    || data.legalName)           update.legalName          = data.legal_name    || data.legalName;
-        if (data.display_name  || data.displayName)         update.displayName        = data.display_name  || data.displayName;
-        if (data.primary_contact_name || data.primaryContactName) update.primaryContactName = data.primary_contact_name || data.primaryContactName;
+        if (data.legal_name !== undefined || data.legalName !== undefined) update.legalName = data.legal_name !== undefined ? data.legal_name : data.legalName;
+        if (data.display_name !== undefined || data.displayName !== undefined) update.displayName = data.display_name !== undefined ? data.display_name : data.displayName;
+        if (data.primary_contact_name !== undefined || data.primaryContactName !== undefined) update.primaryContactName = data.primary_contact_name !== undefined ? data.primary_contact_name : data.primaryContactName;
         if (data.email !== undefined)  update.email  = data.email;
         if (data.phone !== undefined)  update.phone  = data.phone;
         if (data.city  !== undefined)  update.city   = data.city;
@@ -604,8 +583,8 @@ getMyProperties: async function () {
         // Enrich with client displayName
         var clientIds = [...new Set(props.map(function (p) { return p.clientId; }).filter(Boolean))];
         var clientMap = {};
-        if (clientIds.length) {
-          var clientSnap = await db.collection('clients').where(firebase.firestore.FieldPath.documentId(), 'in', clientIds.slice(0, 10)).get();
+        for (var i = 0; i < clientIds.length; i += 10) {
+          var clientSnap = await db.collection('clients').where(firebase.firestore.FieldPath.documentId(), 'in', clientIds.slice(i, i + 10)).get();
           clientSnap.docs.forEach(function (d) { clientMap[d.id] = d.data(); });
         }
         return props.map(function (p) {
@@ -617,9 +596,16 @@ getMyProperties: async function () {
         });
       },
 
+      getPropertyInternalNotes: async function (propertyId) {
+        var snap = await db.collection('propertiesInternal').doc(propertyId).get();
+        return snap.exists ? (snap.data().internalOwnershipNotes || '') : '';
+      },
+
       createProperty: async function (data) {
         var user = window.shcFirebaseAuth.currentUser;
-        var ref = await db.collection('properties').add({
+        var ref = db.collection('properties').doc();
+        var batch = db.batch();
+        batch.set(ref, {
           clientId:              data.client_id || data.clientId || '',
           name:                  data.name || '',
           acreage:               data.acreage ? parseFloat(data.acreage) : null,
@@ -634,12 +620,13 @@ getMyProperties: async function () {
           createdBy:             user ? user.uid : null,
           updatedAt:             now()
         });
-        if (data.ownership_notes_internal || data.internalOwnershipNotes) {
-          await db.collection('propertiesInternal').doc(ref.id).set({
-            internalOwnershipNotes: data.ownership_notes_internal || data.internalOwnershipNotes || '',
-            createdAt: now()
+        if (data.ownership_notes_internal !== undefined || data.internalOwnershipNotes !== undefined) {
+          batch.set(db.collection('propertiesInternal').doc(ref.id), {
+            internalOwnershipNotes: data.ownership_notes_internal !== undefined ? data.ownership_notes_internal : data.internalOwnershipNotes,
+            createdAt: now(), updatedAt: now()
           });
         }
+        await batch.commit();
         return { id: ref.id };
       },
 
@@ -650,6 +637,7 @@ getMyProperties: async function () {
         if (data.acreage !== undefined)          update.acreage          = data.acreage ? parseFloat(data.acreage) : null;
         if (data.county !== undefined)           update.county           = data.county;
         if (data.state !== undefined)            update.state            = data.state;
+        if (data.physical_address !== undefined) update.physicalAddress  = data.physical_address;
         if (data.client_id !== undefined)        update.clientId         = data.client_id;
         if (data.next_review_date !== undefined) update.nextReviewDate   = data.next_review_date || null;
         if (data.primary_objectives !== undefined) update.primaryObjectives = data.primary_objectives;
@@ -657,31 +645,45 @@ getMyProperties: async function () {
         if (data.status !== undefined)           update.status           = data.status;
         update.updatedAt = now();
         update.updatedBy = user ? user.uid : null;
-        await db.collection('properties').doc(id).update(update);
+        var batch = db.batch();
+        batch.update(db.collection('properties').doc(id), update);
         if (data.ownership_notes_internal !== undefined) {
-          await db.collection('propertiesInternal').doc(id).set(
+          batch.set(db.collection('propertiesInternal').doc(id),
             { internalOwnershipNotes: data.ownership_notes_internal || '', updatedAt: now() },
             { merge: true }
           );
         }
+        await batch.commit();
       },
 
       // ── Projects (staff view) ────────────────────────────────────────────────
       getAllProjects: async function (propertyId) {
-        var q = db.collection('projects').orderBy('createdAt', 'desc');
+        var q = db.collection('projects');
         if (propertyId) q = q.where('propertyId', '==', propertyId);
         var snap = await q.get();
-        var projects = snapToArr(snap);
+        var projects = snapToArr(snap).sort(function (a, b) {
+          return String(convertTimestamps(b).createdAt || '').localeCompare(String(convertTimestamps(a).createdAt || ''));
+        });
         // Enrich with property name
         var propIds = [...new Set(projects.map(function (p) { return p.propertyId; }).filter(Boolean))];
         var propMap = {};
-        if (propIds.length) {
-          var propSnap = await db.collection('properties').where(firebase.firestore.FieldPath.documentId(), 'in', propIds.slice(0, 10)).get();
+        for (var i = 0; i < propIds.length; i += 10) {
+          var propSnap = await db.collection('properties').where(firebase.firestore.FieldPath.documentId(), 'in', propIds.slice(i, i + 10)).get();
           propSnap.docs.forEach(function (d) { propMap[d.id] = d.data(); });
         }
-        return projects.map(function (p) {
+        // Fetch private fields only for the staff API. Existing projects that
+        // have not been edited yet retain their legacy values for staff review.
+        var internal = await Promise.all(projects.map(function (p) {
+          return db.collection('projectsInternal').doc(p.id).get();
+        }));
+        return projects.map(function (p, i) {
+          var privateData = internal[i].exists ? internal[i].data() : {};
+          var merged = Object.assign({}, p);
+          if (privateData.staffDescription !== undefined) merged.description = privateData.staffDescription;
+          if (privateData.serviceDetails !== undefined) merged.serviceDetails = privateData.serviceDetails;
+          if (privateData.projectMap !== undefined) merged.projectMap = privateData.projectMap;
           return {
-            ...normProject(p),
+            ...normProject(merged),
             properties: propMap[p.propertyId] ? { name: propMap[p.propertyId].name } : null
           };
         });
@@ -689,17 +691,35 @@ getMyProperties: async function () {
 
       upsertProject: async function (data) {
         var user = window.shcFirebaseAuth.currentUser;
-        if (data.id) {
-          var update = { ...data, updatedAt: now(), updatedBy: user ? user.uid : null };
-          delete update.id;
-          await db.collection('projects').doc(data.id).update(update);
-          return { id: data.id };
-        } else {
-          var ref = await db.collection('projects').add({
-            ...data, createdAt: now(), createdBy: user ? user.uid : null, updatedAt: now()
-          });
-          return { id: ref.id };
+        var ref = data.id ? db.collection('projects').doc(data.id) : db.collection('projects').doc();
+        var update = { ...data, updatedAt: now(), updatedBy: user ? user.uid : null };
+        delete update.id;
+
+        var privateData = { updatedAt: now(), updatedBy: user ? user.uid : null };
+        if (data.description !== undefined) {
+          privateData.staffDescription = data.description;
+          update.description = data.clientNotes || '';
         }
+        if (data.serviceDetails !== undefined || data.service_details !== undefined) {
+          privateData.serviceDetails = data.serviceDetails || data.service_details || {};
+        }
+        if (data.projectMap !== undefined || data.project_map !== undefined) {
+          privateData.projectMap = data.projectMap || data.project_map || {};
+        }
+        ['serviceDetails', 'service_details', 'projectMap', 'project_map'].forEach(function (key) {
+          if (data.id) update[key] = FieldValue.delete();
+          else delete update[key];
+        });
+        if (data.status === 'draft' || data.status === 'archived') {
+          update.clientVisible = false;
+          update.client_visible = false;
+        }
+        var batch = db.batch();
+        if (data.id) batch.update(ref, update);
+        else batch.set(ref, { ...update, createdAt: now(), createdBy: user ? user.uid : null });
+        batch.set(db.collection('projectsInternal').doc(ref.id), privateData, { merge: true });
+        await batch.commit();
+        return { id: ref.id };
       },
 
       // ── Inquiries ────────────────────────────────────────────────────────────
@@ -771,84 +791,96 @@ getMyProperties: async function () {
       getDocumentsForProperty: async function (propertyId) {
         var snap = await db.collection('documents')
           .where('propertyId', '==', propertyId)
-          .orderBy('publishedAt', 'desc')
           .get();
 
-        return snapToArr(snap).map(normDocument);
+        // Include drafts and legacy records without a publishedAt field.
+        return snapToArr(snap).map(normDocument).sort(function (a, b) {
+          return String(b.published_at || b.createdAt || '').localeCompare(String(a.published_at || a.createdAt || ''));
+        });
       },
 
       uploadDocumentForProperty: async function (payload) {
         var user = window.shcFirebaseAuth.currentUser;
         if (!user) throw new Error('Not authenticated.');
-        if (!payload.file) throw new Error('Choose a file to upload.');
-        if (!payload.clientId) throw new Error('Missing clientId.');
-        if (!payload.propertyId) throw new Error('Missing propertyId.');
+        if (!payload.file || !payload.file.size) throw new Error('Choose a non-empty file to upload.');
+        if (!payload.clientId || !payload.propertyId) throw new Error('Select a client property.');
+        if (payload.file.size > 50 * 1024 * 1024) throw new Error('The maximum file size is 50 MB.');
 
-        var originalName = payload.file.name || 'uploaded-file';
-        var safeName = originalName
-          .toLowerCase()
-          .replace(/[^a-z0-9.\-_]+/g, '-')
-          .replace(/^-+|-+$/g, '');
+        var originalName = payload.file.name || '';
+        var extension = originalName.toLowerCase().split('.').pop();
+        // Browser MIME types for Office and GIS files vary. Use the explicit
+        // supported extension mapping; the Storage Rules enforce the same list.
+        var types = {
+          pdf: 'application/pdf',
+          doc: 'application/msword',
+          docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp',
+          csv: 'text/csv', geojson: 'application/json', json: 'application/json',
+          kml: 'application/vnd.google-earth.kml+xml', kmz: 'application/vnd.google-earth.kmz',
+          zip: 'application/zip'
+        };
+        var mime = Object.prototype.hasOwnProperty.call(types, extension) ? types[extension] : '';
+        if (!mime || originalName.indexOf('.') < 0) throw new Error('Unsupported file type. Select PDF, Word, image, CSV, GIS or ZIP.');
 
-        var storagePath = 'documents/' +
-          payload.clientId + '/' +
-          payload.propertyId + '/' +
-          Date.now() + '-' + safeName;
+        var prop = await db.collection('properties').doc(payload.propertyId).get();
+        if (!prop.exists || prop.data().clientId !== payload.clientId) {
+          throw new Error('The selected property does not belong to this client. Reload the property workspace.');
+        }
 
-        await storage.ref().child(storagePath).put(payload.file, {
-          contentType: payload.file.type || 'application/octet-stream',
-          customMetadata: {
-            clientId: payload.clientId,
-            propertyId: payload.propertyId,
-            uploadedBy: user.uid
-          }
+        var safeName = originalName.toLowerCase().replace(/[^a-z0-9.\-_]+/g, '-').replace(/^-+|-+$/g, '');
+        // Use a Firestore-generated unique ID in the filename to prevent
+        // overwrites on simultaneous uploads or retries.
+        var ref = db.collection('documents').doc();
+        var storagePath = 'documents/' + payload.clientId + '/' + payload.propertyId + '/' + ref.id + '-' + safeName;
+        var fileRef = storage.ref().child(storagePath);
+        // Upload privately, even if explicitly published later.
+        await fileRef.put(payload.file, {
+          contentType: mime,
+          contentDisposition: 'attachment',
+          customMetadata: { clientId: payload.clientId, propertyId: payload.propertyId, uploadedBy: user.uid }
         });
 
-        var status = payload.documentStatus || 'published';
-
+        var isPublished = payload.documentStatus === 'published' && payload.clientVisible === true;
         var docData = {
-          clientId: payload.clientId,
-          propertyId: payload.propertyId,
-          title: payload.title || originalName,
+          clientId: payload.clientId, propertyId: payload.propertyId,
+          title: (payload.title || '').trim() || originalName,
           documentType: payload.documentType || 'Report',
-          originalFilename: originalName,
-          storagePath: storagePath,
-          contentType: payload.file.type || 'application/octet-stream',
-          documentStatus: status,
-          clientVisible: payload.clientVisible === true,
-          publishedAt: status === 'draft' ? null : now(),
-          createdAt: now(),
-          createdBy: user.uid,
-          updatedAt: now(),
-          updatedBy: user.uid
+          originalFilename: originalName, storagePath: storagePath, contentType: mime,
+          documentStatus: isPublished ? 'published' : 'draft',
+          clientVisible: isPublished,
+          publishedAt: isPublished ? now() : null,
+          createdAt: now(), createdBy: user.uid, updatedAt: now(), updatedBy: user.uid
         };
-
-        var ref = await db.collection('documents').add(docData);
-
-        return {
-          id: ref.id,
-          storagePath: storagePath
-        };
+        try {
+          await ref.set(docData);
+        } catch (err) {
+          // Avoid leaving orphaned files if Firestore rejects metadata. If
+          // cleanup also fails, preserve the original error for troubleshooting.
+          try { await fileRef.delete(); } catch (cleanupErr) {
+            console.error('Failed to clean up an incomplete document upload:', cleanupErr.code || cleanupErr.message);
+          }
+          throw err;
+        }
+        return { id: ref.id, storagePath: storagePath };
       },
 
       updateDocument: async function (id, data) {
         var user = window.shcFirebaseAuth.currentUser;
         if (!user) throw new Error('Not authenticated.');
-
-        var update = {
-          updatedAt: now(),
-          updatedBy: user.uid
-        };
-
+        var update = { updatedAt: now(), updatedBy: user.uid };
         if (data.title !== undefined) update.title = data.title;
         if (data.documentType !== undefined) update.documentType = data.documentType;
-        if (data.documentStatus !== undefined) update.documentStatus = data.documentStatus;
-        if (data.clientVisible !== undefined) update.clientVisible = data.clientVisible;
-
-        if (data.documentStatus === 'published') {
-          update.publishedAt = now();
+        if (data.documentStatus !== undefined || data.clientVisible !== undefined) {
+          if (data.documentStatus === 'published' && data.clientVisible === true) {
+            update.documentStatus = 'published';
+            update.clientVisible = true;
+            update.publishedAt = now();
+          } else {
+            update.documentStatus = data.documentStatus === 'archived' ? 'archived' : 'draft';
+            update.clientVisible = false;
+            update.publishedAt = null;
+          }
         }
-
         await db.collection('documents').doc(id).update(update);
       },
 

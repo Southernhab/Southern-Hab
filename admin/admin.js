@@ -65,9 +65,9 @@
     if (str === null || str === undefined) return '';
     return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
   }
-  function errBox(msg) { return '<div style="background:#fdf0f0;border:1px solid #e8a0a0;color:#7a2020;padding:12px 16px;border-radius:4px;font-size:13px;margin-bottom:16px">' + msg + '</div>'; }
+  function errBox(msg) { return '<div style="background:#fdf0f0;border:1px solid #e8a0a0;color:#7a2020;padding:12px 16px;border-radius:4px;font-size:13px;margin-bottom:16px">' + esc(msg) + '</div>'; }
   function successBox(msg) { return '<div style="background:#f0fdf4;border:1px solid #86efac;color:#14532d;padding:12px 16px;border-radius:4px;font-size:13px;margin-bottom:16px">' + msg + '</div>'; }
-  function formatCurrency(v) { return api.formatCurrency(v); }
+  function formatCurrency(v) { return api.formatCurrency(v == null ? null : Number(v) / 100); }
   function formatDate(d) { return api.formatDate(d); }
 
   function chip(label, color) {
@@ -316,12 +316,22 @@
     }
   }
 
-  async function showPropertyForm(property) {
+  async function showPropertyForm(property, afterSave) {
     var wrap = document.getElementById('prop-form-wrap');
     if (!wrap) return;
 
     var isEdit = !!property;
-    var clients = await api.staff.getAllClients().catch(function () { return []; });
+    var clients, privateNotes = '';
+    wrap.style.display = '';
+    wrap.textContent = 'Loading property form…';
+    try {
+      clients = await api.staff.getAllClients();
+      if (isEdit) privateNotes = await api.staff.getPropertyInternalNotes(property.id);
+    } catch (err) {
+      // Never show an editable empty notes field if the private record failed to load.
+      wrap.innerHTML = errBox('Could not load property details. Reopen the form to retry: ' + err.message);
+      return;
+    }
 
     wrap.style.display = '';
     wrap.innerHTML = '<div class="panel" style="margin-bottom:20px"><div class="panel-header"><h2>' + (isEdit ? 'Edit Property' : 'New Property') + '</h2>' +
@@ -345,7 +355,7 @@
         '<div style="grid-column:1/-1"><label style="display:block;font-size:12px;font-weight:600;color:var(--moss);margin-bottom:4px">Client-Visible Management Summary</label>' +
           '<textarea name="management_summary_client" rows="3" style="width:100%;border:1px solid var(--border);padding:7px 10px;font-size:13px;font-family:inherit;border-radius:3px">' + esc((property && (property.clientManagementSummary || property.management_summary_client)) || '') + '</textarea></div>' +
         '<div style="grid-column:1/-1"><label style="display:block;font-size:12px;font-weight:600;color:var(--moss);margin-bottom:4px">Internal Notes (staff only - never visible to clients)</label>' +
-          '<textarea name="ownership_notes_internal" rows="2" style="width:100%;border:1px solid var(--border);padding:7px 10px;font-size:13px;font-family:inherit;border-radius:3px">' + esc((property && property.ownership_notes_internal) || '') + '</textarea></div>' +
+          '<textarea name="ownership_notes_internal" rows="2" style="width:100%;border:1px solid var(--border);padding:7px 10px;font-size:13px;font-family:inherit;border-radius:3px">' + esc(privateNotes) + '</textarea></div>' +
         '<div style="grid-column:1/-1">' +
           '<label style="display:block;font-size:12px;font-weight:600;color:var(--moss);margin-bottom:4px">Status</label>' +
           '<select name="status" style="border:1px solid var(--border);padding:7px 10px;font-size:13px;font-family:inherit;border-radius:3px">' +
@@ -369,6 +379,8 @@
       var data = Object.fromEntries(new FormData(e.target));
       var msgEl = document.getElementById('prop-form-msg');
 
+      var saveButton = e.target.querySelector('button[type="submit"]');
+      saveButton.disabled = true;
       try {
         if (isEdit) {
           await api.staff.updateProperty(property.id, data);
@@ -378,17 +390,14 @@
 
         wrap.style.display = 'none';
 
-        if (window.location.hash.replace('#','') === 'properties') {
-          renderProperties();
-        } else if (isEdit && property && property.id) {
-          renderPropertyWorkspace(property.id);
-        } else {
-          renderProperties();
-        }
+        if (afterSave) afterSave();
+        else renderProperties();
       } catch (err) {
         msgEl.style.display = '';
         msgEl.style.color = '#7a2020';
         msgEl.textContent = 'Error: ' + err.message;
+      } finally {
+        saveButton.disabled = false;
       }
     });
   }
@@ -406,7 +415,9 @@ async function renderPropertyWorkspace(propertyId) {
     }
 
     var projects = await getProjectsForProperty(propertyId);
-    var documents = await api.staff.getDocumentsForProperty(propertyId).catch(function () { return []; });
+    var documents = [], documentError = '';
+    try { documents = await api.staff.getDocumentsForProperty(propertyId); }
+    catch (err) { documentError = 'Could not load reports and files: ' + err.message; }
 
     var projectRows = projects.map(function (p) {
       return '<tr>' +
@@ -429,7 +440,10 @@ async function renderPropertyWorkspace(propertyId) {
         '<td>' + formatDate(d.published_at || d.publishedAt) + '</td>' +
         '<td style="white-space:nowrap">' +
           '<button class="btn btn-ghost btn-sm" data-doc-open="' + esc(d.id) + '">Open</button> ' +
-          '<button class="btn btn-ghost btn-sm" data-doc-archive="' + esc(d.id) + '">Archive</button>' +
+          (d.documentStatus === 'archived' ? '' : (d.documentStatus === 'published' && d.clientVisible ?
+            '<button class="btn btn-ghost btn-sm" data-doc-hide="' + esc(d.id) + '">Make internal</button> ' :
+            '<button class="btn btn-ghost btn-sm" data-doc-publish="' + esc(d.id) + '">Publish</button> ')) +
+          (d.documentStatus === 'archived' ? '' : '<button class="btn btn-ghost btn-sm" data-doc-archive="' + esc(d.id) + '">Archive</button>') +
         '</td>' +
       '</tr>';
     }).join('');
@@ -493,7 +507,7 @@ async function renderPropertyWorkspace(propertyId) {
             '<thead><tr>' +
               '<th>Title</th><th>Type</th><th>Status</th><th>Visibility</th><th>Published</th><th>Action</th>' +
             '</tr></thead>' +
-            '<tbody>' + (documentRows || '<tr><td colspan="6" style="text-align:center;color:var(--moss)">No reports or files uploaded for this property yet.</td></tr>') + '</tbody>' +
+            '<tbody>' + (documentError ? '<tr><td colspan="6">' + errBox(documentError) + '</td></tr>' : (documentRows || '<tr><td colspan="6" style="text-align:center;color:var(--moss)">No reports or files uploaded for this property yet.</td></tr>')) + '</tbody>' +
           '</table>' +
         '</div>' +
       '</div>'
@@ -505,7 +519,7 @@ async function renderPropertyWorkspace(propertyId) {
     });
 
     document.getElementById('workspace-edit-property').addEventListener('click', function () {
-      showPropertyForm(property);
+      showPropertyForm(property, function () { renderPropertyWorkspace(propertyId); });
     });
 
     document.getElementById('workspace-add-project').addEventListener('click', function () {
@@ -542,6 +556,32 @@ async function renderPropertyWorkspace(propertyId) {
       });
     });
 
+    document.querySelectorAll('[data-doc-publish]').forEach(function (btn) {
+      btn.addEventListener('click', async function () {
+        if (!confirm('Publish this document for authorized users of this client?')) return;
+        btn.disabled = true;
+        try {
+          await api.staff.updateDocument(btn.dataset.docPublish, { documentStatus: 'published', clientVisible: true });
+          renderPropertyWorkspace(propertyId);
+        } catch (e) {
+          alert('Publish failed: ' + e.message);
+          btn.disabled = false;
+        }
+      });
+    });
+    document.querySelectorAll('[data-doc-hide]').forEach(function (btn) {
+      btn.addEventListener('click', async function () {
+        if (!confirm('Make this document internal and remove it from the client portal?')) return;
+        btn.disabled = true;
+        try {
+          await api.staff.updateDocument(btn.dataset.docHide, { documentStatus: 'draft', clientVisible: false });
+          renderPropertyWorkspace(propertyId);
+        } catch (e) {
+          alert('Could not make document internal: ' + e.message);
+          btn.disabled = false;
+        }
+      });
+    });
     document.querySelectorAll('[data-doc-archive]').forEach(function (btn) {
       btn.addEventListener('click', async function () {
         if (!confirm('Archive this document and hide it from the client portal?')) return;
@@ -579,7 +619,7 @@ async function renderPropertyWorkspace(propertyId) {
 
           '<div style="grid-column:1/-1">' +
             '<label style="display:block;font-size:12px;font-weight:600;color:var(--moss);margin-bottom:4px">File *</label>' +
-            '<input name="file" type="file" required accept=".pdf,.doc,.docx,.jpg,.jpeg,.png,.kml,.kmz,.zip" style="width:100%;border:1px solid var(--border);padding:7px 10px;font-size:13px;font-family:inherit;border-radius:3px;background:#fff;color:var(--charcoal)">' +
+            '<input name="file" type="file" required accept=".pdf,.doc,.docx,.jpg,.jpeg,.png,.webp,.csv,.json,.geojson,.kml,.kmz,.zip" style="width:100%;border:1px solid var(--border);padding:7px 10px;font-size:13px;font-family:inherit;border-radius:3px;background:#fff;color:var(--charcoal)">' +
           '</div>' +
 
           adminField('Title', 'title', '', 'required') +
@@ -601,14 +641,14 @@ async function renderPropertyWorkspace(propertyId) {
           '<div>' +
             '<label style="display:block;font-size:12px;font-weight:600;color:var(--moss);margin-bottom:4px">Status</label>' +
             '<select name="document_status" style="width:100%;border:1px solid var(--border);padding:7px 10px;font-size:13px;font-family:inherit;border-radius:3px;background:#fff;color:var(--charcoal)">' +
+              '<option value="draft" selected>Draft / Internal</option>' +
               '<option value="published">Published</option>' +
-              '<option value="draft">Draft / Internal</option>' +
             '</select>' +
           '</div>' +
 
           '<div style="display:flex;align-items:end;padding-bottom:8px">' +
             '<label style="display:flex;gap:.5rem;align-items:center;font-size:13px;color:var(--charcoal);font-weight:600">' +
-              '<input type="checkbox" name="client_visible" checked> Visible in client portal' +
+              '<input type="checkbox" name="client_visible" disabled> Visible in client portal' +
             '</label>' +
           '</div>' +
 
@@ -625,12 +665,22 @@ async function renderPropertyWorkspace(propertyId) {
     wrap.style.display = 'none';
   });
 
-  document.getElementById('document-form').addEventListener('submit', async function (e) {
+  var uploadForm = document.getElementById('document-form');
+  uploadForm.elements.document_status.addEventListener('change', function () {
+    var published = this.value === 'published';
+    uploadForm.elements.client_visible.disabled = !published;
+    uploadForm.elements.client_visible.checked = published;
+  });
+  uploadForm.addEventListener('submit', async function (e) {
     e.preventDefault();
 
     var msgEl = document.getElementById('document-form-msg');
     var fd = new FormData(e.target);
     var file = fd.get('file');
+    var saveButton = e.target.querySelector('button[type="submit"]');
+    if (fd.get('document_status') === 'published' && fd.get('client_visible') === 'on' &&
+        !confirm('Upload and publish this document for authorized client users?')) return;
+    saveButton.disabled = true;
 
     msgEl.style.display = '';
     msgEl.style.color = 'var(--moss)';
@@ -653,12 +703,13 @@ async function renderPropertyWorkspace(propertyId) {
     } catch (err) {
       msgEl.style.color = '#7a2020';
       msgEl.textContent = 'Upload failed: ' + err.message;
+    } finally {
+      saveButton.disabled = false;
     }
   });
 }
   async function getProjectsForProperty(propertyId) {
-    var projects = await api.staff.getAllProjects();
-    return projects.filter(function (p) { return p.propertyId === propertyId; });
+    return api.staff.getAllProjects(propertyId);
   }
 
   // ── PROJECTS ──────────────────────────────────────────────────────────────
@@ -848,7 +899,7 @@ async function renderPropertyWorkspace(propertyId) {
         adminField('Planned Start Date', 'planned_start_date', projectDateValue(project && (project.planned_start_date || project.plannedStartDate)), 'type=date') +
         adminField('Target Completion Date', 'target_completion_date', projectDateValue(project && (project.target_completion_date || project.targetCompletionDate)), 'type=date') +
 
-        '<div style="grid-column:1/-1"><label style="display:block;font-size:12px;font-weight:600;color:var(--moss);margin-bottom:4px">Scope / Staff Description</label>' +
+        '<div style="grid-column:1/-1"><label style="display:block;font-size:12px;font-weight:600;color:var(--moss);margin-bottom:4px">Scope / Staff Description (internal)</label>' +
           '<textarea name="description" rows="4" style="width:100%;border:1px solid var(--border);padding:7px 10px;font-size:13px;font-family:inherit;border-radius:3px">' + esc((project && project.description) || '') + '</textarea></div>' +
 
         '<div style="grid-column:1/-1"><label style="display:block;font-size:12px;font-weight:600;color:var(--moss);margin-bottom:4px">Client-Facing Notes</label>' +
@@ -870,6 +921,13 @@ async function renderPropertyWorkspace(propertyId) {
 
     var form = document.getElementById('project-form');
     var serviceSelect = document.getElementById('service-type-select');
+    function syncProjectVisibility() {
+      var privateStatus = ['draft', 'archived'].includes(form.elements.status.value);
+      form.elements.client_visible.disabled = privateStatus;
+      if (privateStatus) form.elements.client_visible.checked = false;
+    }
+    form.elements.status.addEventListener('change', syncProjectVisibility);
+    syncProjectVisibility();
 
     document.getElementById('cancel-project-form').addEventListener('click', function () {
       wrap.style.display = 'none';
@@ -917,8 +975,8 @@ async function renderPropertyWorkspace(propertyId) {
         estimated_cost: estimate,
         clientReviewStatus: data.client_review_status || 'not_requested',
         client_review_status: data.client_review_status || 'not_requested',
-        clientVisible: data.client_visible === 'on',
-        client_visible: data.client_visible === 'on',
+        clientVisible: data.status !== 'draft' && data.client_visible === 'on',
+        client_visible: data.status !== 'draft' && data.client_visible === 'on',
         plannedStartDate: data.planned_start_date || null,
         targetCompletionDate: data.target_completion_date || null,
         description: data.description || '',
@@ -1433,14 +1491,14 @@ async function renderPropertyWorkspace(propertyId) {
   function projectEstimatedCents(project) {
     if (!project) return null;
     if (project.estimatedCostCents !== null && project.estimatedCostCents !== undefined) return project.estimatedCostCents;
-    if (project.estimated_cost !== null && project.estimated_cost !== undefined) return Number(project.estimated_cost) > 10000 ? Number(project.estimated_cost) : Math.round(Number(project.estimated_cost) * 100);
+    if (project.estimated_cost !== null && project.estimated_cost !== undefined) return Math.round(Number(project.estimated_cost) * 100);
     return null;
   }
 
   function projectEstimatedDollars(project) {
     if (!project) return '';
     if (project.estimatedCostCents !== null && project.estimatedCostCents !== undefined) return project.estimatedCostCents / 100;
-    if (project.estimated_cost !== null && project.estimated_cost !== undefined) return Number(project.estimated_cost) > 10000 ? Number(project.estimated_cost) / 100 : project.estimated_cost;
+    if (project.estimated_cost !== null && project.estimated_cost !== undefined) return project.estimated_cost;
     return '';
   }
 
