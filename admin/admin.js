@@ -9,7 +9,7 @@
 
   var state = { profile: null };
 
-  var SECTIONS = ['dashboard','clients','properties','projects','inquiries','access','users','audit'];
+  var SECTIONS = ['dashboard','clients','properties','projects','inquiries','access','users','audit','activity'];
 
   // ── Bootstrap ─────────────────────────────────────────────────────────────
   async function init() {
@@ -53,6 +53,7 @@
       case 'inquiries':  renderInquiries();  break;
       case 'access':     renderAccess();     break;
       case 'users':      renderUsers();      break;
+      case 'activity': setContent('<div id="activity-root"></div>'); window.shcActivity.staff(document.getElementById('activity-root')); break;
       case 'audit':      renderAudit();      break;
       default:           renderDashboard();
     }
