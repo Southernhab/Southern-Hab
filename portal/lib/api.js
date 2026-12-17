@@ -393,7 +393,7 @@ getMyProperties: async function () {
       var storagePath = docSnap.data().storagePath;
       if (!storagePath) throw new Error('Document has no storage path.');
 
-      var getUrl = fns.httpsCallable('getSignedFileUrl');
+      var getUrl = fns.httpsCallable('getSignedFileUrl', { timeout: 20000 });
       var result = await getUrl({ documentId: documentId, storagePath: storagePath });
       var info = result.data;
       if (info.url) return info.url;
@@ -914,8 +914,16 @@ getMyProperties: async function () {
           pieces[1] === record.clientId && ['documents', 'reports'].includes(pieces[2]) && !!pieces[3];
         if (!canonical && !legacy) throw new Error('Invalid document storage location.');
         try {
-          var sdk = await import('https://www.gstatic.com/firebasejs/10.12.2/firebase-storage.js');
-          var blob = await sdk.getBlob(storage.ref().child(storagePath), 50 * 1024 * 1024);
+          var timeout;
+          var direct = import('https://www.gstatic.com/firebasejs/10.12.2/firebase-storage.js').then(function (sdk) {
+            return sdk.getBlob(storage.ref().child(storagePath), 50 * 1024 * 1024);
+          });
+          var deadline = new Promise(function (_, reject) {
+            timeout = setTimeout(function () { reject(new Error('Storage read timed out.')); }, 15000);
+          });
+          var blob;
+          try { blob = await Promise.race([direct, deadline]); }
+          finally { clearTimeout(timeout); }
           if (!blob.size) throw new Error('Empty file.');
           return URL.createObjectURL(new Blob([blob], { type: 'application/octet-stream' }));
         } catch (directErr) {
