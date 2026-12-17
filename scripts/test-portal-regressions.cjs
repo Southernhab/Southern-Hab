@@ -211,7 +211,7 @@ test('authenticated fallback returns only authorized bounded chunks and reconstr
   await assert.rejects(f.getSignedFileUrl({documentId:'d1',offset:0,generation:'999'},owner),{code:'invalid-argument'});
   await assert.rejects(f.getSignedFileUrl({documentId:'d1',offset:-1,generation:'123'},staff),{code:'invalid-argument'});
   const {api}=loadApi(db,async(name,payload)=>f[name](payload,staff));
-  const url=await api.staff.getAdminDocumentUrl('d2');
+  const url=await api.getDocumentUrl('d2');
   assert.equal(await (await fetch(url)).text(),'hello');URL.revokeObjectURL(url);
   db.records.set('clients/c1',{status:'inactive'});
   await assert.rejects(f.getSignedFileUrl({documentId:'d1',offset:0,generation:'123'},owner),{code:'permission-denied'});

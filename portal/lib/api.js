@@ -901,7 +901,27 @@ getMyProperties: async function () {
       },
 
       getAdminDocumentUrl: async function (documentId) {
-        return await window.shcApi.getDocumentUrl(documentId);
+        // Staff storage reads are already enforced by the deployed Storage
+        // Rules. Fetch authenticated bytes, not a persistent download token.
+        var docSnap = await db.collection('documents').doc(documentId).get();
+        if (!docSnap.exists) throw new Error('Document not found.');
+        var record = docSnap.data();
+        var storagePath = record.storagePath;
+        var pieces = typeof storagePath === 'string' ? storagePath.split('/') : [];
+        var canonical = pieces.length === 4 && pieces[0] === 'documents' &&
+          pieces[1] === record.clientId && pieces[2] === record.propertyId && !!pieces[3];
+        var legacy = pieces.length === 4 && pieces[0] === 'clients' &&
+          pieces[1] === record.clientId && ['documents', 'reports'].includes(pieces[2]) && !!pieces[3];
+        if (!canonical && !legacy) throw new Error('Invalid document storage location.');
+        try {
+          var sdk = await import('https://www.gstatic.com/firebasejs/10.12.2/firebase-storage.js');
+          var blob = await sdk.getBlob(storage.ref().child(storagePath), 50 * 1024 * 1024);
+          if (!blob.size) throw new Error('Empty file.');
+          return URL.createObjectURL(new Blob([blob], { type: 'application/octet-stream' }));
+        } catch (directErr) {
+          console.warn('Authenticated staff storage read failed:', directErr.code || directErr.message);
+          return await window.shcApi.getDocumentUrl(documentId);
+        }
       },
       // ── Audit log ────────────────────────────────────────────────────────────
       getAuditLog: async function (opts) {
