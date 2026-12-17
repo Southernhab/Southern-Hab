@@ -108,13 +108,17 @@ footer a{color:rgba(255,255,255,.5)!important}
     fbAuth.useEmulator('http://localhost:9099');
   }
 
+  function safeReturnTo(value) {
+    if (!value) return null;
+    try { var url=new URL(value,window.location.origin); if(url.origin !== window.location.origin || !/^\/(portal\/app|admin)(\/|$)/.test(url.pathname))return null; return url.pathname+url.search+url.hash; }catch(_){return null;}
+  }
   // If already signed in, redirect based on role
   fbAuth.onAuthStateChanged(function (user) {
     if (!user) return;
     user.getIdTokenResult().then(function (result) {
       var role    = (result.claims && result.claims.role) || '';
       var params  = new URLSearchParams(window.location.search);
-      var returnTo = params.get('returnTo');
+      var returnTo = safeReturnTo(params.get('returnTo'));
       if (returnTo) {
         window.location.replace(returnTo);
         return;
@@ -158,7 +162,7 @@ footer a{color:rgba(255,255,255,.5)!important}
       // Also check the active flag from Firestore if needed (auth.js handles this for the SPA).
 
       var params   = new URLSearchParams(window.location.search);
-      var returnTo = params.get('returnTo');
+      var returnTo = safeReturnTo(params.get('returnTo'));
       if (returnTo) { window.location.replace(returnTo); return; }
 
       var staffRoles = ['super_admin', 'staff_admin', 'field_staff'];

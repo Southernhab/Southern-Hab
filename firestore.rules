@@ -131,7 +131,15 @@ service cloud.firestore {
     // ── Users ────────────────────────────────────────────────────────────────
     match /users/{userId} {
       allow read: if isAuthenticated() && (uid() == userId || isStaff());
-      allow write: if isAdmin();
+      allow create, delete: if isAdmin();
+      allow update: if isAdmin() || (isAuthenticated() && uid() == userId
+        && resource.data.get('active', true) == true
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['firstName','lastName','phone','updatedAt','lastLoginAt'])
+        && request.resource.data.get('firstName','') is string && request.resource.data.get('firstName','').size() <= 100
+        && request.resource.data.get('lastName','') is string && request.resource.data.get('lastName','').size() <= 100
+        && request.resource.data.get('phone','') is string && request.resource.data.get('phone','').size() <= 40
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['updatedAt']) || request.resource.data.updatedAt == request.time)
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['lastLoginAt']) || (request.resource.data.lastLoginAt is string && request.resource.data.lastLoginAt.size() <= 40)));
     }
 
     // ── Clients ──────────────────────────────────────────────────────────────
@@ -342,48 +350,44 @@ service cloud.firestore {
     }
 
     // ── Messages tab ─────────────────────────────────────────────────────────
+    function activeClientWrite(clientId) {
+      return clientCanAccess(clientId)
+        && get(/databases/$(database)/documents/clients/$(clientId)).data.status == 'active'
+        && get(/databases/$(database)/documents/users/$(uid())).data.active == true;
+    }
+    function validMessageBody(body) {
+      return body is string && body.size() > 0 && body.size() <= 5000;
+    }
     match /messages/{messageId} {
-      allow read: if isAuthenticated()
-        && (
-          isStaff()
-          || clientCanReadVisibleRecord(resource.data)
-        );
-
-      allow create: if isAuthenticated()
-        && isClient()
-        && request.resource.data.clientVisible == true
-        && clientCanAccess(request.resource.data.clientId);
-
-      allow update: if isAuthenticated()
-        && (
-          isStaff()
-          || clientCanAccessRecord(resource.data)
-        );
-
+      allow read: if isStaff() || clientCanReadVisibleRecord(resource.data);
+      allow create: if isAuthenticated() && isClient()
+        && request.resource.data.keys().hasOnly(['clientId','propertyId','subject','category','status','createdBy','clientVisible','createdAt','updatedAt'])
+        && activeClientWrite(request.resource.data.clientId)
+        && request.resource.data.propertyId is string
+        && propertyClientId(request.resource.data.propertyId) == request.resource.data.clientId
+        && get(/databases/$(database)/documents/properties/$(request.resource.data.propertyId)).data.status == 'active'
+        && request.resource.data.subject is string && request.resource.data.subject.size() > 0 && request.resource.data.subject.size() <= 200
+        && request.resource.data.category in ['general','question','site_visit_request','proposal_request','project_question','property_issue']
+        && request.resource.data.createdBy == uid() && request.resource.data.clientVisible == true
+        && request.resource.data.status == 'open' && request.resource.data.createdAt == request.time && request.resource.data.updatedAt == request.time;
+      allow update: if isStaff() || (isAuthenticated() && activeClientWrite(resource.data.clientId)
+        && resource.data.clientVisible == true
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['updatedAt','status'])
+        && request.resource.data.updatedAt == request.time && request.resource.data.status == 'open');
       allow delete: if isAdmin();
     }
-
     match /messageEntries/{entryId} {
-      allow read: if isAuthenticated()
-        && (
-          isStaff()
-          || (
-            resource.data.internalOnly == false
-            && clientCanAccessRecord(resource.data)
-          )
-        );
-
-      allow create: if isAuthenticated()
-        && (
-          isStaff()
-          || (
-            isClient()
-            && request.resource.data.internalOnly == false
-            && request.resource.data.senderId == uid()
-            && clientCanAccess(request.resource.data.clientId)
-          )
-        );
-
+      allow read: if isStaff() || (isAuthenticated() && isClient()
+        && resource.data.internalOnly == false
+        && get(/databases/$(database)/documents/messages/$(resource.data.messageId)).data.clientVisible == true
+        && clientCanAccessMessage(resource.data.messageId));
+      allow create: if isStaff() || (isAuthenticated() && isClient()
+        && request.resource.data.keys().hasOnly(['messageId','clientId','senderId','body','internalOnly','createdAt'])
+        && activeClientWrite(request.resource.data.clientId)
+        && request.resource.data.internalOnly == false && request.resource.data.senderId == uid()
+        && validMessageBody(request.resource.data.body) && request.resource.data.createdAt == request.time
+        && getAfter(/databases/$(database)/documents/messages/$(request.resource.data.messageId)).data.clientId == request.resource.data.clientId
+        && getAfter(/databases/$(database)/documents/messages/$(request.resource.data.messageId)).data.clientVisible == true);
       allow update, delete: if isAdmin();
     }
 

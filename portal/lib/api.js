@@ -263,7 +263,7 @@
 getMyProperties: async function () {
   var clientIds = await window.shcAuth.getClientIds();
 
-  console.log('SHC clientIds from token:', clientIds);
+
 
   if (!clientIds.length) return [];
 
@@ -290,14 +290,6 @@ getMyProperties: async function () {
       return String(a.name || '').localeCompare(String(b.name || ''));
     });
 
-  console.log('SHC properties returned for client:', all.map(function (p) {
-    return {
-      id: p.id,
-      name: p.name,
-      clientId: p.clientId,
-      status: p.status
-    };
-  }));
 
   return all;
 },
@@ -367,7 +359,7 @@ getMyProperties: async function () {
         .get();
       return snapToArr(snap).map(function (d) {
         return {
-          id: d.id, name: d.name, acres: d.acres, habitatType: d.habitatType,
+          id: d.id, name: d.name, acres: d.acres, habitatType: d.habitatType, habitat_type: d.habitatType,
           currentCondition: d.currentCondition, desiredCondition: d.desiredCondition,
           managementStage: d.managementStage, progressPercent: d.progressPercent,
           primaryObjectives: d.primaryObjectives, targetSpecies: d.targetSpecies,
@@ -409,7 +401,7 @@ getMyProperties: async function () {
       if (!validActions.includes(actionType)) throw new Error('Invalid action type.');
       // One server-side transaction validates the client membership and records
       // both the response and its project status, or neither.
-      var submit = fns.httpsCallable('submitProjectAction');
+      var submit = fns.httpsCallable('submitProjectAction', { timeout: 20000 });
       return (await submit({ projectId: projectId, actionType: actionType, comments: comments || '' })).data;
     },
 
@@ -552,7 +544,10 @@ getMyProperties: async function () {
       var user = window.shcFirebaseAuth.currentUser;
       if (!user) throw new Error('Not authenticated.');
 
-      var msgRef = await db.collection('messages').add({
+      var msgRef = db.collection('messages').doc();
+      var entryRef = db.collection('messageEntries').doc();
+      var batch = db.batch();
+      batch.set(msgRef, {
         clientId:     payload.clientId,
         propertyId:   payload.propertyId || null,
         subject:      payload.subject,
@@ -564,7 +559,7 @@ getMyProperties: async function () {
         updatedAt:    now()
       });
 
-      await db.collection('messageEntries').add({
+      batch.set(entryRef, {
         messageId:    msgRef.id,
         clientId:     payload.clientId,
         senderId:     user.uid,
@@ -573,6 +568,7 @@ getMyProperties: async function () {
         createdAt:    now()
       });
 
+      await batch.commit();
       return { id: msgRef.id };
     },
 
@@ -583,7 +579,8 @@ getMyProperties: async function () {
       var msgDoc = await db.collection('messages').doc(messageId).get();
       if (!msgDoc.exists) throw new Error('Message not found.');
 
-      await db.collection('messageEntries').add({
+      var batch=db.batch();
+      batch.set(db.collection('messageEntries').doc(), {
         messageId:    messageId,
         clientId:     msgDoc.data().clientId,
         senderId:     user.uid,
@@ -592,10 +589,11 @@ getMyProperties: async function () {
         createdAt:    now()
       });
 
-      await db.collection('messages').doc(messageId).update({
+      batch.update(db.collection('messages').doc(messageId), {
         updatedAt: now(),
         status: 'open'
       });
+      await batch.commit();
     },
 
     // ── Notifications ─────────────────────────────────────────────────────────
@@ -619,8 +617,8 @@ getMyProperties: async function () {
     updateProfile: async function (fields) {
       var user = window.shcFirebaseAuth.currentUser;
       if (!user) throw new Error('Not authenticated.');
-      var allowedFields = { firstName: fields.first_name || fields.firstName, lastName: fields.last_name || fields.lastName, phone: fields.phone };
-      Object.keys(allowedFields).forEach(function (k) { if (!allowedFields[k]) delete allowedFields[k]; });
+      var allowedFields = { firstName: fields.first_name ?? fields.firstName, lastName: fields.last_name ?? fields.lastName, phone: fields.phone };
+      Object.keys(allowedFields).forEach(function (k) { if (allowedFields[k] === undefined) delete allowedFields[k]; else if(typeof allowedFields[k] !== 'string' || allowedFields[k].length > (k==='phone'?40:100)) throw new Error('Profile field is too long.'); });
       await db.collection('users').doc(user.uid).update({ ...allowedFields, updatedAt: now() });
     },
 

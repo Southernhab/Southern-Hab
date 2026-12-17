@@ -1110,3 +1110,8 @@ p { margin: 0 0 .75em; }
   .info-grid { grid-template-columns: 1fr; }
   .section-row { grid-template-columns: 1fr; }
 }
+
+/* Consumer stress-test hardening: confine wide data tables and long records. */
+.table-scroll{max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}
+#portal-content{min-width:0;overflow-wrap:anywhere}
+#portal-content .panel, #portal-content .portal-page{min-width:0}

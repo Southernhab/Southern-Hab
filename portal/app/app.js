@@ -60,13 +60,11 @@
       }
       state.profile = auth.profile;
       var clientIds = await window.shcAuth.getClientIds();
-      state.clientId = clientIds[0] || null;
-      if (state.clientId) {
-        window.shcDb.collection('clients').doc(state.clientId).get().then(function (snap) {
-          if (snap.exists) document.getElementById('sb-user-client').textContent = snap.data().displayName || '';
-        }).catch(function () {});
+      state.clientId = null;
+      try { state.properties = await api.getMyProperties(); } catch (err) {
+        document.getElementById('portal-shell-wrap').classList.add('ready');
+        setContent(errHtml('Could not load your properties. Refresh to retry or contact SHC.')); return;
       }
-      state.properties = await api.getMyProperties().catch(function () { return []; });
       setupSignOut();
     }
     renderUserInfo();
@@ -74,11 +72,13 @@
     buildPropertySelector();
 
     // Resolve initial property from URL or first available
-    var savedId = state.preview ? previewId : (params.get('property') || localStorage.getItem('shc_property_id'));
+    var lastProperty = null; try { lastProperty = localStorage.getItem('shc_property_id'); } catch (_) {}
+    var savedId = state.preview ? previewId : (params.get('property') || lastProperty);
     var found = state.properties.find(function (p) { return p.id === savedId; });
     state.propertyId = found ? found.id : (state.properties[0] && state.properties[0].id);
     state.property   = found || state.properties[0] || null;
     updatePropertySelector();
+    updateSelectedClient();
 
     // Show the shell
     document.getElementById('portal-shell-wrap').classList.add('ready');
@@ -128,8 +128,20 @@
     var sel = document.getElementById('property-selector');
     state.propertyId = sel.value;
     state.property   = state.properties.find(function (p) { return p.id === state.propertyId; }) || null;
-    if (!state.preview) localStorage.setItem('shc_property_id', state.propertyId);
+    updateSelectedClient();
+    if (!state.preview) { try { localStorage.setItem('shc_property_id', state.propertyId); } catch (_) {} }
     renderSection(state.section);
+    loadNotifications();
+  }
+
+  function updateSelectedClient() {
+    if (state.preview) return;
+    state.clientId = state.property ? state.property.clientId : null;
+    var id = state.clientId, label = document.getElementById('sb-user-client');
+    label.textContent = '';
+    if (id) window.shcDb.collection('clients').doc(id).get().then(function(snap){
+      if (state.clientId === id && snap.exists) label.textContent = snap.data().displayName || '';
+    }).catch(function(){});
   }
 
   // ── Routing ───────────────────────────────────────────────────────────────
@@ -189,13 +201,11 @@
   // ── Notifications ─────────────────────────────────────────────────────────
   async function loadNotifications() {
     try {
-      var msgs = await api.getMessages(state.clientId);
+      var id = state.clientId; if (!id) return;
+      var msgs = await api.getMessages(id); if (id !== state.clientId) return;
       var unread = msgs.filter(function (m) { return m.status === 'open' || m.status === 'in_progress'; });
       var badge = document.getElementById('msg-badge');
-      if (badge && unread.length > 0) {
-        badge.textContent = unread.length;
-        badge.style.display = '';
-      }
+      if (badge) { badge.textContent = unread.length; badge.style.display = unread.length ? '' : 'none'; }
     } catch (e) {}
   }
 
@@ -219,7 +229,7 @@
   }
 
   function errHtml(msg) {
-    return '<div class="content-error">' + msg + '</div>';
+    return '<div class="content-error" role="alert">' + esc(msg) + '</div>';
   }
 
   function noProperty() {
@@ -232,16 +242,18 @@
       active:    'chip chip-green',  complete:  'chip chip-green',
       deferred:  'chip',             cancelled: 'chip'
     };
-    return '<span class="' + (map[status] || 'chip') + '">' + status + '</span>';
+    return '<span class="' + (map[status] || 'chip') + '">' + esc(status) + '</span>';
   }
 
   function classChip(c) {
     var cls = c === 'Essential' ? 'chip chip-gold' : c === 'Recommended' ? 'chip chip-blue' : 'chip';
-    return '<span class="' + cls + '">' + (c || '') + '</span>';
+    return '<span class="' + cls + '">' + esc(c || '') + '</span>';
   }
 
   // ── Section router ────────────────────────────────────────────────────────
+  var renderVersion = 0;
   function renderSection(section) {
+    renderVersion++;
     switch (section) {
       case 'overview':  renderOverview();  break;
       case 'property':  renderProperty();  break;
@@ -251,7 +263,7 @@
       case 'reports':   renderReports();   break;
       case 'messages':  renderMessages();  break;
       case 'map':       renderMap();       break;
-      case 'activity': if(state.propertyId) { setContent('<div id="activity-root"></div>'); window.shcActivity.owner(document.getElementById('activity-root'),state.propertyId,!!state.preview,api); } else setContent(errHtml('No property assigned.')); break;
+      case 'activity': if (state.propertyId) {setContent('<div id="activity-root"></div>'); window.shcActivity.owner(document.getElementById('activity-root'),state.propertyId,!!state.preview,api);} else setContent(noProperty()); break;
       case 'account':   renderAccount();   break;
       default:          renderOverview();
     }
@@ -260,12 +272,13 @@
   // ── OVERVIEW ─────────────────────────────────────────────────────────────
   async function renderOverview() {
     if (!state.propertyId) { setContent(noProperty()); return; }
+    var version = renderVersion, selectedProperty = state.propertyId, selectedClient = state.clientId;
     loading();
     try {
-      var ov = await api.getPropertyOverview(state.propertyId);
-      var projects = await api.getProjects(state.propertyId);
+      var ov = await api.getPropertyOverview(selectedProperty);
+      var projects = await api.getProjects(selectedProperty);
       var awaiting = projects.filter(function (p) { return p.client_review_status === 'awaiting_review'; });
-      var recent   = await api.getWorkHistory(state.propertyId).catch(function () { return []; });
+      var recent   = await api.getWorkHistory(selectedProperty).catch(function () { return []; });
 
       var attnHtml = awaiting.length ? awaiting.slice(0, 5).map(function (p) {
         return '<li class="attention-item">' +
@@ -288,10 +301,11 @@
         '</li>';
       }).join('');
 
+      if (version !== renderVersion) return;
       setContent(
         '<div class="portal-page">' +
           '<div class="page-heading"><h1>Overview</h1>' +
-          '<p class="page-sub">' + esc(ov.property_name) + ' &middot; ' + (ov.county || '') + ', ' + (ov.state || '') + ' &middot; Last updated by SHC</p></div>' +
+          '<p class="page-sub">' + esc(ov.property_name) + ' &middot; ' + esc(ov.county || '') + ', ' + esc(ov.state || '') + ' &middot; Last updated by SHC</p></div>' +
 
           '<div class="metric-row">' +
             metricCard('Total Acreage', ov.acreage ? Math.round(ov.acreage) : ' - ', 'acres under management') +
@@ -326,14 +340,15 @@
         '</div>'
       );
     } catch (e) {
+      if (version !== renderVersion) return;
       setContent('<div class="portal-page">' + errHtml('Could not load overview: ' + e.message) + '</div>');
     }
   }
 
   function metricCard(label, value, sub) {
     return '<div class="metric-card"><div class="metric-label">' + label + '</div>' +
-      '<div class="metric-value">' + value + '</div>' +
-      '<div class="metric-sub">' + sub + '</div></div>';
+      '<div class="metric-value">' + esc(value) + '</div>' +
+      '<div class="metric-sub">' + esc(sub) + '</div></div>';
   }
 
   function budgetRow(label, value) {
@@ -345,10 +360,11 @@
   // ── PROPERTY ──────────────────────────────────────────────────────────────
   async function renderProperty() {
     if (!state.propertyId) { setContent(noProperty()); return; }
+    var version = renderVersion, selectedProperty = state.propertyId, selectedClient = state.clientId;
     loading();
     try {
       var prop     = state.property || await api.getMyProperties().then(function (ps) { return ps.find(function (p) { return p.id === state.propertyId; }); });
-      var sections = await api.getPropertySections(state.propertyId);
+      var sections = await api.getPropertySections(selectedProperty);
 
       var sectHtml = sections.length ? sections.map(function (s) {
         return '<div class="panel" style="margin-bottom:16px">' +
@@ -368,6 +384,7 @@
         '</div>';
       }).join('') : '<div class="content-empty">No property sections have been added yet.</div>';
 
+      if (version !== renderVersion) return;
       setContent(
         '<div class="portal-page">' +
           '<div class="page-heading"><h1>My Property</h1>' +
@@ -377,6 +394,7 @@
         '</div>'
       );
     } catch (e) {
+      if (version !== renderVersion) return;
       setContent('<div class="portal-page">' + errHtml('Could not load property: ' + e.message) + '</div>');
     }
   }
@@ -390,6 +408,7 @@
   // ── WORK & PROJECTS ───────────────────────────────────────────────────────
   async function renderWork() {
     if (!state.propertyId) { setContent(noProperty()); return; }
+    var version = renderVersion, selectedProperty = state.propertyId, selectedClient = state.clientId;
     loading();
     try {
       var workPropertyId=state.propertyId;
@@ -424,6 +443,7 @@
           (t.notice ? notice : '') + itemsHtml + '</div>';
       }).join('');
 
+      if (version !== renderVersion) return;
       setContent(
         '<div class="portal-page">' +
           '<div class="page-heading"><h1>Work &amp; Projects</h1></div>' +
@@ -454,6 +474,7 @@
 
     } catch (e) {
       if(state.section!=='work')return;
+      if (version !== renderVersion) return;
       setContent('<div class="portal-page">' + errHtml('Could not load work records: ' + e.message) + '</div>');
     }
   }
@@ -476,7 +497,7 @@
             statusChip(p.status) + classChip(p.classification) +
           '</div>' +
           '<p style="font-size:13px;color:var(--moss);margin:0 0 6px">' + esc(p.client_notes || p.description || '') + '</p>' +
-          (p.estimated_cost ? '<p style="font-size:12px;color:var(--charcoal);margin:0">Estimated: <strong>' + api.formatCurrency(p.estimated_cost) + '</strong></p>' : '') +
+          (p.estimated_cost != null ? '<p style="font-size:12px;color:var(--charcoal);margin:0">Estimated: <strong>' + api.formatCurrency(p.estimated_cost) + '</strong></p>' : '') +
         '</div>' +
         '<div style="text-align:right;font-size:12px;color:var(--moss)">' +
           (p.planned_start_date ? api.formatDate(p.planned_start_date) : '') +
@@ -493,33 +514,38 @@
         (w.scope ? '<p style="font-size:12.5px;color:var(--moss);margin:4px 0 0">' + esc(w.scope) + '</p>' : '') + '</div>' +
         '<div style="text-align:right;font-size:12px;color:var(--moss)">' +
           api.formatDate(w.completion_date) +
-          (w.final_cost ? '<br><strong>' + api.formatCurrency(w.final_cost) + '</strong>' : '') +
+          (w.final_cost != null ? '<br><strong>' + api.formatCurrency(w.final_cost) + '</strong>' : '') +
         '</div>' +
       '</div>' +
     '</div>';
   }
 
   async function handleProjectAction(projectId, actionType) {
+    if (state.preview || state.projectActionBusy) return;
+    var version = renderVersion;
     var comments = '';
     if (actionType === 'question' || actionType === 'defer') {
-      comments = window.prompt('Add a comment or question (optional):') || '';
+      comments = window.prompt('Add a comment or question (optional):'); if (comments === null) return;
     }
+    state.projectActionBusy = true;
+    var controls = Array.from(document.querySelectorAll('[data-project-action]')); controls.forEach(function(b){b.disabled=true;});
     try {
       await api.submitProjectAction(projectId, actionType, comments);
       alert('Your response has been sent to SHC. A team member will follow up. Remember: portal actions do not replace a signed contract or formal authorization.');
-      renderWork();
+      if (version === renderVersion) renderSection('work');
     } catch (e) {
       alert('Could not submit your response: ' + e.message);
-    }
+    } finally { state.projectActionBusy=false; controls.forEach(function(b){b.disabled=false;}); }
   }
 
   // ── WILDLIFE ──────────────────────────────────────────────────────────────
   async function renderWildlife() {
     if (!state.propertyId) { setContent(noProperty()); return; }
+    var version = renderVersion, selectedProperty = state.propertyId, selectedClient = state.clientId;
     loading();
     try {
-      var surveys  = await api.getWildlifeSurveys(state.propertyId);
-      var harvests = await api.getHarvestRecords(state.propertyId);
+      var surveys  = await api.getWildlifeSurveys(selectedProperty);
+      var harvests = await api.getHarvestRecords(selectedProperty);
 
       var surveysHtml = surveys.length ? surveys.map(function (s) {
         return '<div style="background:#fff;border:1px solid var(--border);border-radius:4px;padding:14px;margin-bottom:12px">' +
@@ -531,14 +557,15 @@
         '</div>';
       }).join('') : '<div class="content-empty">No wildlife surveys have been published for this property yet.</div>';
 
-      var harvestHtml = harvests.length ? '<table class="data-table" style="margin-top:0"><thead><tr><th>Species</th><th>Date</th><th>Sex</th><th>Age</th><th>Weight</th></tr></thead><tbody>' +
+      var harvestHtml = harvests.length ? '<div class="table-scroll"><table class="data-table" style="margin-top:0"><thead><tr><th>Species</th><th>Date</th><th>Sex</th><th>Age</th><th>Weight</th></tr></thead><tbody>' +
         harvests.map(function (h) {
           return '<tr><td>' + esc(h.species || ' - ') + '</td><td>' + api.formatDate(h.harvest_date) + '</td><td>' + esc(h.sex || ' - ') + '</td><td>' + esc(h.age_class || ' - ') + '</td><td>' + (h.weight ? h.weight + ' lbs' : ' - ') + '</td></tr>';
-        }).join('') + '</tbody></table>' : '<div class="content-empty">No harvest records found.</div>';
+        }).join('') + '</tbody></table></div>' : '<div class="content-empty">No harvest records found.</div>';
 
       var tabBarHtml = '<button class="tab-btn active" data-tab="surveys">Wildlife Surveys (' + surveys.length + ')</button>' +
         '<button class="tab-btn" data-tab="harvest">Harvest Records (' + harvests.length + ')</button>';
 
+      if (version !== renderVersion) return;
       setContent(
         '<div class="portal-page">' +
           '<div class="page-heading"><h1>Wildlife Analysis</h1></div>' +
@@ -560,6 +587,7 @@
         });
       });
     } catch (e) {
+      if (version !== renderVersion) return;
       setContent('<div class="portal-page">' + errHtml('Could not load wildlife data: ' + e.message) + '</div>');
     }
   }
@@ -567,9 +595,10 @@
   // ── PLAN & BUDGET ─────────────────────────────────────────────────────────
   async function renderPlan() {
     if (!state.propertyId) { setContent(noProperty()); return; }
+    var version = renderVersion, selectedProperty = state.propertyId, selectedClient = state.clientId;
     loading();
     try {
-      var budgets = await api.getBudgets(state.propertyId);
+      var budgets = await api.getBudgets(selectedProperty);
       var currentYear = new Date().getFullYear();
       var currentBudget = budgets.find(function (b) { return b.budget_year === currentYear; }) || budgets[0];
 
@@ -586,7 +615,7 @@
       ) : '<div class="content-empty">No budget has been published for this property yet.</div>';
 
       var itemsHtml = items.length ? (
-        '<table class="data-table"><thead><tr>' +
+        '<div class="table-scroll"><table class="data-table"><thead><tr>' +
           '<th>Practice</th><th>Classification</th><th>Season</th>' +
           '<th style="text-align:right">Estimated</th><th style="text-align:right">Paid</th>' +
         '</tr></thead><tbody>' +
@@ -597,9 +626,10 @@
             '<td style="text-align:right">' + api.formatCurrency(item.estimated_cost) + '</td>' +
             '<td style="text-align:right">' + api.formatCurrency(item.paid_cost) + '</td>' +
           '</tr>';
-        }).join('') + '</tbody></table>'
+        }).join('') + '</tbody></table></div>'
       ) : '';
 
+      if (version !== renderVersion) return;
       setContent(
         '<div class="portal-page">' +
           '<div class="page-heading"><h1>Plan &amp; Budget</h1>' +
@@ -610,6 +640,7 @@
         '</div>'
       );
     } catch (e) {
+      if (version !== renderVersion) return;
       setContent('<div class="portal-page">' + errHtml('Could not load budget data: ' + e.message) + '</div>');
     }
   }
@@ -617,9 +648,10 @@
   // ── REPORTS & FILES ───────────────────────────────────────────────────────
   async function renderReports() {
     if (!state.clientId) { setContent(noProperty()); return; }
+    var version = renderVersion, selectedProperty = state.propertyId, selectedClient = state.clientId;
     loading();
     try {
-      var docs = await api.getDocuments(state.clientId, { propertyId: state.propertyId });
+      var docs = await api.getDocuments(selectedClient, { propertyId: selectedProperty });
 
       var docsHtml = docs.length ? docs.map(function (d) {
         return '<div style="background:#fff;border:1px solid var(--border);border-radius:4px;padding:14px;margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;gap:12px">' +
@@ -634,6 +666,7 @@
         '</div>';
       }).join('') : '<div class="content-empty">No published reports or documents are available for this property yet. Contact SHC if you expected to see a specific file.</div>';
 
+      if (version !== renderVersion) return;
       setContent(
         '<div class="portal-page">' +
           '<div class="page-heading"><h1>Reports &amp; Files</h1></div>' +
@@ -646,19 +679,21 @@
           btn.disabled = true;
           btn.textContent = 'Preparing\u2026';
           try {
-            var url = await api.getDocumentUrl(btn.dataset.docId);
+            var deadline; var pending=api.getDocumentUrl(btn.dataset.docId);
+            var url; try { url=await Promise.race([pending,new Promise(function(_,reject){deadline=setTimeout(function(){reject(new Error('Download timed out. Please retry or contact SHC.'));},35000);})]); } finally {clearTimeout(deadline);}
             var a = document.createElement('a');
             a.href = url; a.download = btn.dataset.docName || 'document';
             document.body.appendChild(a); a.click(); document.body.removeChild(a);
             if (url.startsWith('blob:')) setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
           } catch (e) {
-            alert('Could not download this file: ' + e.message);
+            var msg=btn.parentElement.querySelector('[data-download-error]'); if(!msg){msg=document.createElement('p');msg.dataset.downloadError='1';msg.setAttribute('role','alert');msg.style.cssText='color:#7a2020;font-size:12px;overflow-wrap:anywhere';btn.parentElement.appendChild(msg);}msg.textContent='Could not download: '+e.message;
           } finally {
             btn.disabled = false; btn.textContent = 'Download';
           }
         });
       });
     } catch (e) {
+      if (version !== renderVersion) return;
       setContent('<div class="portal-page">' + errHtml('Could not load documents: ' + e.message) + '</div>');
     }
   }
@@ -666,9 +701,10 @@
   // ── MESSAGES ──────────────────────────────────────────────────────────────
   async function renderMessages() {
     if (!state.clientId) { setContent(noProperty()); return; }
+    var version = renderVersion, selectedProperty = state.propertyId, selectedClient = state.clientId;
     loading();
     try {
-      var messages = await api.getMessages(state.clientId);
+      var messages = await api.getMessages(selectedClient);
 
       var listHtml = messages.length ? messages.map(function (m) {
         return '<div class="msg-thread-item' + (m.status === 'open' || m.status === 'in_progress' ? ' active' : '') + '" data-msg-id="' + m.id + '" style="cursor:pointer;background:#fff;border:1px solid var(--border);border-radius:4px;padding:14px;margin-bottom:8px">' +
@@ -682,6 +718,7 @@
         '</div>';
       }).join('') : '<div class="content-empty">No messages yet. Use the button below to start a conversation with SHC.</div>';
 
+      if (version !== renderVersion) return;
       setContent(
         '<div class="portal-page">' +
           '<div class="page-heading"><h1>Messages</h1>' +
@@ -699,12 +736,16 @@
         item.addEventListener('click', function () { loadThread(item.dataset.msgId); });
       });
     } catch (e) {
+      if (version !== renderVersion) return;
       setContent('<div class="portal-page">' + errHtml('Could not load messages: ' + e.message) + '</div>');
     }
   }
 
+  var threadVersion=0;
   async function loadThread(messageId) {
-    var entries = await api.getMessageEntries(messageId).catch(function () { return []; });
+    var version=renderVersion, request=++threadVersion;
+    var entries; try { entries=await api.getMessageEntries(messageId); } catch(err) { if(version===renderVersion && request===threadVersion) alert('Could not load conversation: '+err.message); return; }
+    if (version!==renderVersion || request!==threadVersion) return;
     var threadEl = document.getElementById('msg-thread');
     var listEl   = document.getElementById('msg-list');
     if (!threadEl || !listEl) return;
@@ -735,16 +776,21 @@
 
     document.getElementById('reply-form').addEventListener('submit', async function (e) {
       e.preventDefault();
+      if(state.preview || this.dataset.saving) return;
+      var form=this, button=form.querySelector('button[type=submit]');
       var body = document.getElementById('reply-body').value.trim();
-      if (!body) return;
+      if (!body || body.length>5000) { alert('Enter a reply of up to 5000 characters.'); return; }
+      form.dataset.saving='1'; button.disabled=true;
       try {
         await api.replyToMessage(messageId, body);
-        loadThread(messageId);
-      } catch (err) { alert('Could not send reply: ' + err.message); }
+        if(version===renderVersion && request===threadVersion) loadThread(messageId);
+      } catch (err) { alert('Could not send reply: ' + err.message); } finally { delete form.dataset.saving; button.disabled=false; }
     });
   }
 
   function showCompose() {
+    if (state.preview) return;
+    var version=renderVersion; ++threadVersion;
     var composeEl = document.getElementById('compose-panel');
     var listEl    = document.getElementById('msg-list');
     var threadEl  = document.getElementById('msg-thread');
@@ -781,20 +827,25 @@
 
     document.getElementById('compose-form').addEventListener('submit', async function (e) {
       e.preventDefault();
+      if(state.preview || this.dataset.saving) return;
+      var form=this, button=form.querySelector('button[type=submit]');
       var subject  = document.getElementById('c-subject').value.trim();
       var category = document.getElementById('c-category').value;
       var body     = document.getElementById('c-body').value.trim();
       if (!subject || !body) { alert('Please fill in the subject and message.'); return; }
+      if(subject.length>200||body.length>5000){alert('Subject maximum 200 characters; message maximum 5000.');return;}
+      form.dataset.saving='1'; button.disabled=true;
       try {
         await api.sendMessage({ clientId: state.clientId, propertyId: state.propertyId, subject: subject, category: category, body: body });
-        renderMessages();
-      } catch (err) { alert('Could not send message: ' + err.message); }
+        if(version===renderVersion) renderSection('messages');
+      } catch (err) { alert('Could not send message: ' + err.message); } finally { delete form.dataset.saving; button.disabled=false; }
     });
   }
 
   // ── MAP ───────────────────────────────────────────────────────────────────
   async function renderMap() {
     if (!state.propertyId) { setContent(noProperty()); return; }
+    var version = renderVersion, selectedProperty = state.propertyId, selectedClient = state.clientId;
     loading();
     try {
       var propertyId=state.propertyId;
@@ -808,10 +859,12 @@
         return '<div class="panel" style="margin-bottom:20px"><div class="panel-header"><h2>' + esc(m.title) + '</h2></div>' +
           (safe ? '<div style="padding:16px"><iframe src="' + esc(safe) + '" width="100%" height="540" frameborder="0" allowfullscreen title="' + esc(m.title) + '"></iframe></div>' : '<div class="panel-body-p">Map embed unavailable.</div>') + '</div>';
       }).join('');
+      if (version !== renderVersion) return;
       setContent('<div class="portal-page"><div class="page-heading"><h1>Property Map</h1><p class="page-sub">Explore your property and management areas.</p></div>' +
         '<div class="panel"><div class="panel-header"><h2>Aerial map &amp; GIS layers</h2></div><div class="panel-body-p" id="property-gis-map"></div></div>'+mapsHtml+'</div>');
       window.shcGIS.render(document.getElementById('property-gis-map'),vectors);
     } catch (e) {
+      if (version !== renderVersion) return;
       setContent('<div class="portal-page">' + errHtml('Could not load maps: ' + e.message) + '</div>');
     }
   }
@@ -852,8 +905,11 @@
 
     document.getElementById('profile-form').addEventListener('submit', async function (e) {
       e.preventDefault();
+      if(state.preview || this.dataset.saving) return;
+      var form=this, button=form.querySelector('button[type=submit]');
       var msgEl = document.getElementById('profile-msg');
       var fields = { first_name: document.getElementById('acc-first_name').value.trim(), last_name: document.getElementById('acc-last_name').value.trim(), phone: document.getElementById('acc-phone').value.trim() };
+      form.dataset.saving='1'; button.disabled=true;
       try {
         await api.updateProfile(fields);
         state.profile.first_name = fields.first_name;
@@ -867,7 +923,7 @@
         msgEl.style.display = '';
         msgEl.style.color   = '#7a2020';
         msgEl.textContent   = 'Could not save: ' + err.message;
-      }
+      } finally { delete form.dataset.saving; button.disabled=false; }
     });
   }
 
