@@ -395,7 +395,23 @@ getMyProperties: async function () {
 
       var getUrl = fns.httpsCallable('getSignedFileUrl');
       var result = await getUrl({ documentId: documentId, storagePath: storagePath });
-      return result.data.url;
+      var info = result.data;
+      if (info.url) return info.url;
+      if (info.mode !== 'chunked' || !Number.isSafeInteger(info.size) || info.size < 1 ||
+          info.size > 50 * 1024 * 1024 || info.chunkSize !== 4 * 1024 * 1024 ||
+          !/^\d+$/.test(info.generation)) throw new Error('Invalid download response.');
+      var parts = [];
+      for (var offset = 0; offset < info.size; offset += info.chunkSize) {
+        var response = await getUrl({ documentId: documentId, storagePath: storagePath,
+          offset: offset, generation: info.generation });
+        if (response.data.offset !== offset) throw new Error('Unexpected download chunk.');
+        var binary = atob(response.data.bytes);
+        if (binary.length !== Math.min(info.chunkSize, info.size - offset)) throw new Error('Incomplete file; retry download.');
+        var bytes = new Uint8Array(binary.length);
+        for (var i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+        parts.push(bytes);
+      }
+      return URL.createObjectURL(new Blob(parts, { type: 'application/octet-stream' }));
     },
 
     // ── ArcGIS maps ───────────────────────────────────────────────────────────

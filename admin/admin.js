@@ -439,7 +439,7 @@ async function renderPropertyWorkspace(propertyId) {
         '<td>' + ((d.client_visible || d.clientVisible) ? chip('Client Visible','green') : chip('Internal','gray')) + '</td>' +
         '<td>' + formatDate(d.published_at || d.publishedAt) + '</td>' +
         '<td style="white-space:nowrap">' +
-          '<button class="btn btn-ghost btn-sm" data-doc-open="' + esc(d.id) + '">Open</button> ' +
+          '<button class="btn btn-ghost btn-sm" data-doc-open="' + esc(d.id) + '" data-doc-name="' + esc(d.original_filename || d.originalFilename || 'document') + '">Open</button> ' +
           (d.documentStatus === 'archived' ? '' : (d.documentStatus === 'published' && d.clientVisible ?
             '<button class="btn btn-ghost btn-sm" data-doc-hide="' + esc(d.id) + '">Make internal</button> ' :
             '<button class="btn btn-ghost btn-sm" data-doc-publish="' + esc(d.id) + '">Publish</button> ')) +
@@ -548,10 +548,17 @@ async function renderPropertyWorkspace(propertyId) {
     document.querySelectorAll('[data-doc-open]').forEach(function (btn) {
       btn.addEventListener('click', async function () {
         try {
+          btn.disabled = true;
           var url = await api.staff.getAdminDocumentUrl(btn.dataset.docOpen);
-          window.open(url, '_blank');
+          var a = document.createElement('a');
+          a.href = url;
+          a.download = btn.dataset.docName || 'document';
+          document.body.appendChild(a); a.click(); a.remove();
+          if (url.startsWith('blob:')) setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
         } catch (e) {
           alert('Could not open file: ' + e.message);
+        } finally {
+          btn.disabled = false;
         }
       });
     });
