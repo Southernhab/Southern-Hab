@@ -433,6 +433,54 @@ service cloud.firestore {
     }
 
     // ── Default deny ─────────────────────────────────────────────────────────
+    // Private one-slot mailbox. Requests cannot forge results, actors or state.
+    match /portalJobs/{ownerUid} {
+      function owner() {
+        return isAuthenticated() && uid() == ownerUid && (isStaff() || isClient())
+          && get(/databases/$(database)/documents/users/$(ownerUid)).data.active == true
+          && get(/databases/$(database)/documents/users/$(ownerUid)).data.role == role();
+      }
+      function newJob() {
+        return request.resource.data.keys().hasOnly(['requestId','kind','status','payload','requestedAt','expireAt'])
+          && request.resource.data.requestId is string
+          && request.resource.data.requestId.matches('^[a-f0-9-]{36}$')
+          && request.resource.data.status == 'queued'
+          && request.resource.data.requestedAt == request.time
+          && request.resource.data.expireAt is timestamp
+          && request.resource.data.expireAt >= request.time + duration.value(8,'m')
+          && request.resource.data.expireAt <= request.time + duration.value(12,'m')
+          && request.resource.data.payload is string && request.resource.data.payload.size() <= 850000
+          && (request.resource.data.kind in ['activity','download'] ||
+            (isClientOwner() && request.resource.data.kind == 'projectAction') ||
+            (isAdmin() && request.resource.data.kind in ['publish','unpublish']));
+      }
+      function responseAllowed() {
+        return resource.data.status != 'done' || !isClient() || resource.data.scopeClientId == null
+          || (resource.data.scopeClientId in clientIds()
+            && resource.data.scopeClientId in get(/databases/$(database)/documents/users/$(ownerUid)).data.clientIds
+            && get(/databases/$(database)/documents/clients/$(resource.data.scopeClientId)).data.status == 'active'
+            && (resource.data.scopePropertyId == null ||
+              (get(/databases/$(database)/documents/properties/$(resource.data.scopePropertyId)).data.status == 'active'
+                && propertyClientId(resource.data.scopePropertyId) == resource.data.scopeClientId)));
+      }
+      allow get: if owner() && (resource == null || resource.data.status == 'consumed' ||
+        (request.time <= resource.data.requestedAt + duration.value(3,'m') && responseAllowed()));
+      allow list: if false;
+      allow create: if owner() && newJob();
+      allow update: if owner() && (
+        (newJob() && (resource.data.status == 'consumed' || request.time > resource.data.requestedAt + duration.value(3,'m')) &&
+          request.resource.data.requestId != resource.data.requestId)
+        || (resource.data.status in ['done','failed']
+          && request.resource.data.keys().hasOnly(['requestId','kind','status','requestedAt','finishedAt','expireAt'])
+          && request.resource.data.status == 'consumed'
+          && request.resource.data.requestId == resource.data.requestId
+          && request.resource.data.kind == resource.data.kind
+          && request.resource.data.requestedAt == resource.data.requestedAt
+          && request.resource.data.finishedAt == resource.data.finishedAt && request.resource.data.expireAt == resource.data.expireAt)
+      );
+      allow delete: if false;
+    }
+
     match /{document=**} {
       allow read, write: if false;
     }
