@@ -133,7 +133,7 @@
   }
 
   // ── Routing ───────────────────────────────────────────────────────────────
-  var validSections = ['overview','property','work','wildlife','plan','reports','messages','map','account'];
+  var validSections = ['overview','property','work','wildlife','plan','reports','messages','map','account','activity'];
 
   function routeFromHash() {
     var hash = window.location.hash.replace('#', '').split('?')[0];
@@ -251,6 +251,7 @@
       case 'reports':   renderReports();   break;
       case 'messages':  renderMessages();  break;
       case 'map':       renderMap();       break;
+      case 'activity': if(state.propertyId) { setContent('<div id="activity-root"></div>'); window.shcActivity.owner(document.getElementById('activity-root'),state.propertyId,!!state.preview,api); } else setContent(errHtml('No property assigned.')); break;
       case 'account':   renderAccount();   break;
       default:          renderOverview();
     }
