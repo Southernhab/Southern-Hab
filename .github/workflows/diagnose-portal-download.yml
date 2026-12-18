@@ -82,6 +82,20 @@ jobs:
           text=json.dumps(rows).lower()
           for label,terms in [('Storage permissions',['storage.objects.get','permission_denied','forbidden']),('Storage retry',['retry','deadline exceeded','timed out']),('Execution timeout',['timeout','timed out','120000']),('Missing bucket',['bucket name','no such bucket']),('Worker internal failure',['portal job failed','internal error']),('Function completion',['finished with status','execution took'])]:
               print(label+': '+str(any(term in text for term in terms)))
+          for label,patterns in [
+              ('Explicit Storage object read permission', ['storage.objects.get']),
+              ('Explicit Firestore permission', ['datastore.entities.get','datastore.entities.update','datastore.entities.create','datastore.databases.get','firestore.documents.get']),
+              ('Generic permission-denied', ['permission_denied','permission denied','permission-denied','7 permission_denied']),
+              ('Storage SDK retry', ['@google-cloud/storage','storage.googleapis.com','retry total timeout']),
+              ('Firestore SDK retry', ['@google-cloud/firestore','firestore.googleapis.com','transaction has expired']),
+              ('Worker event timeout', ['function execution took','timed out','deadline_exceeded']),
+              ('Firestore unauthenticated', ['unauthenticated','could not load the default credentials']),
+              ('Trigger execution error', ['finished with status: error','finished with status: timeout','status: crash']),
+          ]:
+              print(label+': '+str(sum(any(p in json.dumps(row).lower() for p in patterns) for row in rows)))
+          import re
+          for match in re.findall(r'function execution took ([0-9]+) ms, finished with status: ([a-z_]+)',text):
+              print('Worker execution duration:',match[0]+'ms; status: '+match[1])
           for row in rows:
               message=str(row.get('textPayload') or row.get('message') or '')
               if 'Function execution took' in message:
