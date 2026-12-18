@@ -68,3 +68,24 @@ jobs:
               print(label+': '+str(term in txt))
           except Exception: print('Cloud Logging entries unavailable')
           PY
+
+      - name: Classify recent private worker failures (read only)
+        env:
+          CLOUD_PROJECT: ${{ secrets.FIREBASE_PROJECT_ID }}
+        run: |
+          set -euo pipefail
+          gcloud functions logs read portalJobWorker --project "$CLOUD_PROJECT" --region us-central1 --limit 100 --format=json > "$RUNNER_TEMP/private-worker-logs.json"
+          python - <<'PY'
+          import json, os
+          rows=json.load(open(os.path.join(os.environ['RUNNER_TEMP'],'private-worker-logs.json')))
+          print('Recent private worker entries:',len(rows))
+          text=json.dumps(rows).lower()
+          for label,terms in [('Storage permissions',['storage.objects.get','permission_denied','forbidden']),('Storage retry',['retry','deadline exceeded','timed out']),('Execution timeout',['timeout','timed out','120000']),('Missing bucket',['bucket name','no such bucket']),('Worker internal failure',['portal job failed','internal error']),('Function completion',['finished with status','execution took'])]:
+              print(label+': '+str(any(term in text for term in terms)))
+          for row in rows:
+              message=str(row.get('textPayload') or row.get('message') or '')
+              if 'Function execution took' in message:
+                  import re
+                  match=re.search(r'Function execution took ([0-9]+) ms, finished with status: ([a-zA-Z ]+)',message)
+                  if match: print('Execution:',match.group(1),'ms; status:',match.group(2))
+          PY
