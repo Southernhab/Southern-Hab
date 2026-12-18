@@ -304,9 +304,6 @@ async function inviteClientUser(data, context) {
     throw new functions.https.HttpsError('failed-precondition', 'Activate the client record before inviting anyone.');
   }
 
-  if (!EMAIL_PROVIDER_API_KEY || !EMAIL_FROM) {
-    throw new functions.https.HttpsError('failed-precondition', 'Invitation email delivery is not configured. No account was created.');
-  }
   var userRecord;
   var isNew = false;
 
@@ -378,13 +375,16 @@ async function inviteClientUser(data, context) {
     await cuQuery.docs[0].ref.update({ accessLevel: accessLevel, active: true, updatedAt: now });
   }
 
+  // Native Firebase reset email fallback does not expose password reset tokens.
+  // The staff browser initiates it only after the server has prepared the exact account.
+  if (!EMAIL_PROVIDER_API_KEY || !EMAIL_FROM) {
+    await writeAudit('INVITE_PREPARED','users',uid,context.auth.uid,{clientId,accessLevel,delivery:'firebase_reset'});
+    return {ok:true,uid,isNew,emailDelivery:'firebase_reset_required'};
+  }
   // Generate password-reset link (acts as invitation email)
-  var resetLink = await auth.generatePasswordResetLink(email, {
-    url: PUBLIC_SITE_URL + '/portal/'
-  });
-
   // Never send reset links to staff notification recipients or include them in a response/log.
   try {
+    var resetLink = await auth.generatePasswordResetLink(email, {url: PUBLIC_SITE_URL + '/portal/'});
     const response = await fetch('https://api.resend.com/emails', {
       method:'POST', headers:{Authorization:'Bearer '+EMAIL_PROVIDER_API_KEY,'Content-Type':'application/json'},
       body:JSON.stringify({from:EMAIL_FROM,to:[email],subject:'Your SHC Landowner Portal invitation',
@@ -393,12 +393,12 @@ async function inviteClientUser(data, context) {
     if(!response.ok) throw Error('Delivery rejected');
   } catch(e) {
     await writeAudit('INVITE_DELIVERY_FAILED','users',uid,context.auth.uid,{clientId,accessLevel});
-    throw new functions.https.HttpsError('failed-precondition','Account exists, but the invitation email could not be sent. Retry after checking email configuration.');
+    return {ok:true,uid,isNew,emailDelivery:'firebase_reset_required'};
   }
 
   await writeAudit('INVITE', 'users', uid, context.auth.uid, { email: email, clientId: clientId, accessLevel: accessLevel });
 
-  return { ok: true, uid: uid, isNew: isNew };
+  return { ok: true, uid: uid, isNew: isNew, emailDelivery:'provider_accepted' };
 }
 exports.inviteClientUser = functions.https.onCall(inviteClientUser);
 

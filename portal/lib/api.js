@@ -237,9 +237,10 @@
           if (!documentIds.has(id)) throw new Error('Document outside preview.');
           return original.staff.getAdminDocumentUrl(id);
         },
-        getMessages: async function (id) {
+        getMessages: async function (id, selectedProperty) {
           if (id !== clientId) throw new Error('Client outside preview.');
-          var msgs = await original.getMessages(id);
+          scopeProperty(selectedProperty);
+          var msgs = await original.getMessages(id, selectedProperty);
           msgs.forEach(function (m) { messageIds.add(m.id); }); return msgs;
         },
         getMessageEntries: async function (id) {
@@ -895,7 +896,17 @@ getMyProperties: async function () {
 
       // ── Invite client user (via Cloud Function) ───────────────────────────────
       inviteClientUser: async function (email, clientId, accessLevel) {
-        return window.shcPortalRequest('invite', { email: email, clientId: clientId, accessLevel: accessLevel });
+        var result = await window.shcPortalRequest('invite', { email: email, clientId: clientId, accessLevel: accessLevel });
+        if (result.emailDelivery === 'firebase_reset_required') {
+          try {
+            await window.shcFirebaseAuth.sendPasswordResetEmail(email, {url: 'https://southernhabitatconsulting.com/portal/'});
+          } catch(e) {
+            throw new Error('Account created, but Firebase could not send the password setup email. Check delivery settings and retry the invitation.');
+          }
+        } else if (result.emailDelivery !== 'provider_accepted') {
+          throw new Error('Account setup returned no email delivery confirmation. Do not assume an invitation was sent.');
+        }
+        return result;
       },
 
       // ── Disable / enable user (via Cloud Function) ────────────────────────────
