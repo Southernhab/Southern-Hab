@@ -261,38 +261,26 @@
 
     // ── Properties for the current user ──────────────────────────────────────
 getMyProperties: async function () {
+  var user = window.shcFirebaseAuth.currentUser;
+  if (!user) return [];
   var clientIds = await window.shcAuth.getClientIds();
-
-
-
-  if (!clientIds.length) return [];
-
+  var profile = await db.collection('users').doc(user.uid).get();
+  if (!profile.exists || profile.data().active !== true) return [];
+  var allowed = (profile.data().clientIds || []);
   var all = [];
-
-      // Firestore "in" supports up to 10 values.
-      // Keep the query simple and filter/sort in JavaScript to avoid composite-index problems.
-  for (var i = 0; i < clientIds.length; i += 10) {
-    var batch = clientIds.slice(i, i + 10);
-
-    var snap = await db.collection('properties')
-      .where('clientId', 'in', batch)
-      .get();
-
-    all = all.concat(snapToArr(snap));
+  for (var id of clientIds.filter(id => allowed.includes(id))) {
+    try {
+      var client = await db.collection('clients').doc(id).get();
+      if (!client.exists || client.data().status !== 'active') continue;
+      var snap = await db.collection('properties').where('clientId','==',id).where('status','==','active').get();
+      all = all.concat(snapToArr(snap));
+    } catch(e) {
+      if (e.code !== 'permission-denied') throw e;
+    }
   }
-
-  all = all
-    .filter(function (p) {
-      return (p.status || 'active') === 'active';
-    })
-    .map(convertTimestamps)
-    .sort(function (a, b) {
-      return String(a.name || '').localeCompare(String(b.name || ''));
-    });
-
-
-  return all;
+  return all.map(convertTimestamps).sort((a,b)=>String(a.name||'').localeCompare(String(b.name||'')));
 },
+
     // ── Portal overview for one property ─────────────────────────────────────
     getPropertyOverview: async function (propertyId) {
       var propDoc = await db.collection('properties').doc(propertyId).get();
@@ -523,9 +511,10 @@ getMyProperties: async function () {
     },
 
     // ── Messages ──────────────────────────────────────────────────────────────
-    getMessages: async function (clientId) {
+    getMessages: async function (clientId, propertyId) {
+      if (!propertyId) return [];
       var snap = await db.collection('messages')
-        .where('clientId', '==', clientId)
+        .where('propertyId', '==', propertyId)
         .where('clientVisible', '==', true)
         .orderBy('updatedAt', 'desc')
         .get();
@@ -667,6 +656,7 @@ getMyProperties: async function () {
           city:                data.city || '',
           state:               data.state || '',
           status:              data.status || 'active',
+          qaOnly:              data.qa_only === 'on',
           createdAt:           now(),
           createdBy:           user ? user.uid : null,
           updatedAt:           now()
@@ -742,10 +732,14 @@ getMyProperties: async function () {
 
       createProperty: async function (data) {
         var user = window.shcFirebaseAuth.currentUser;
+        var clientId = data.client_id || data.clientId || '';
+        var client = await db.collection('clients').doc(clientId).get();
+        if (!client.exists) throw new Error('Choose a valid client.');
         var ref = db.collection('properties').doc();
         var batch = db.batch();
         batch.set(ref, {
-          clientId:              data.client_id || data.clientId || '',
+          clientId:              clientId,
+          qaOnly:                client.data().qaOnly === true,
           name:                  data.name || '',
           acreage:               data.acreage ? parseFloat(data.acreage) : null,
           county:                data.county || '',
@@ -901,29 +895,21 @@ getMyProperties: async function () {
 
       // ── Invite client user (via Cloud Function) ───────────────────────────────
       inviteClientUser: async function (email, clientId, accessLevel) {
-        var invite = fns.httpsCallable('inviteClientUser');
-        var result = await invite({ email: email, clientId: clientId, accessLevel: accessLevel });
-        return result.data;
+        return window.shcPortalRequest('invite', { email: email, clientId: clientId, accessLevel: accessLevel });
       },
 
       // ── Disable / enable user (via Cloud Function) ────────────────────────────
       disableUser: async function (uid) {
-        var disable = fns.httpsCallable('disableUser');
-        var result = await disable({ uid: uid });
-        return result.data;
+        return window.shcPortalRequest('disableUser', { uid: uid });
       },
 
       enableUser: async function (uid) {
-        var enable = fns.httpsCallable('enableUser');
-        var result = await enable({ uid: uid });
-        return result.data;
+        return window.shcPortalRequest('enableUser', { uid: uid });
       },
 
       // ── Assign role (via Cloud Function) ─────────────────────────────────────
       assignRole: async function (uid, role) {
-        var assign = fns.httpsCallable('assignRole');
-        var result = await assign({ uid: uid, role: role });
-        return result.data;
+        return window.shcPortalRequest('assignRole', { uid: uid, role: role });
       },
 
       // ── Documents / Reports for admin property workspace ──────────────────

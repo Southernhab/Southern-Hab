@@ -274,7 +274,7 @@ exports.requestAccess = functions.https.onRequest(async function (req, res) {
  * Creates or re-invites a Firebase Auth user, assigns custom claims,
  * creates clientUsers and users records, and sends a password-reset email.
  */
-exports.inviteClientUser = functions.https.onCall(async function (data, context) {
+async function inviteClientUser(data, context) {
   if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'Authentication required.');
 
   var callerRole = (context.auth.token && context.auth.token.role) || '';
@@ -304,6 +304,9 @@ exports.inviteClientUser = functions.https.onCall(async function (data, context)
     throw new functions.https.HttpsError('failed-precondition', 'Activate the client record before inviting anyone.');
   }
 
+  if (!EMAIL_PROVIDER_API_KEY || !EMAIL_FROM) {
+    throw new functions.https.HttpsError('failed-precondition', 'Invitation email delivery is not configured. No account was created.');
+  }
   var userRecord;
   var isNew = false;
 
@@ -331,6 +334,10 @@ exports.inviteClientUser = functions.https.onCall(async function (data, context)
     throw new functions.https.HttpsError('failed-precondition', 'This email is a staff account; do not replace its role with client access.');
   }
   var existingClientIds = Array.isArray(existingClaims.clientIds) ? existingClaims.clientIds : [];
+  if (userRecord.disabled) throw new functions.https.HttpsError('failed-precondition','This account is disabled. Re-enable it explicitly before resending.');
+  if (!isNew && (existingClientIds.some(id => id !== clientId) || (existingClaims.role && existingClaims.role !== accessLevel))) {
+    throw new functions.https.HttpsError('failed-precondition','Existing account has different access. Review its memberships before inviting.');
+  }
   var clientIds = Array.from(new Set([...existingClientIds, clientId]));
 
   // Set custom claims - role determined by access level
@@ -376,20 +383,29 @@ exports.inviteClientUser = functions.https.onCall(async function (data, context)
     url: PUBLIC_SITE_URL + '/portal/'
   });
 
-  await sendEmailNotification(
-    'Your SHC Landowner Portal invitation',
-    'You have been invited to the SHC Landowner Portal.\n\nClick the link below to set your password and sign in:\n' + resetLink + '\n\nThis link expires in 24 hours.\n\nIf you did not expect this invitation, disregard this email.'
-  );
+  // Never send reset links to staff notification recipients or include them in a response/log.
+  try {
+    const response = await fetch('https://api.resend.com/emails', {
+      method:'POST', headers:{Authorization:'Bearer '+EMAIL_PROVIDER_API_KEY,'Content-Type':'application/json'},
+      body:JSON.stringify({from:EMAIL_FROM,to:[email],subject:'Your SHC Landowner Portal invitation',
+        text:'You have been invited to the SHC Landowner Portal.\n\nSet your password using this link:\n'+resetLink+'\n\nIf you did not request this invitation, disregard it.'})
+    });
+    if(!response.ok) throw Error('Delivery rejected');
+  } catch(e) {
+    await writeAudit('INVITE_DELIVERY_FAILED','users',uid,context.auth.uid,{clientId,accessLevel});
+    throw new functions.https.HttpsError('failed-precondition','Account exists, but the invitation email could not be sent. Retry after checking email configuration.');
+  }
 
   await writeAudit('INVITE', 'users', uid, context.auth.uid, { email: email, clientId: clientId, accessLevel: accessLevel });
 
   return { ok: true, uid: uid, isNew: isNew };
-});
+}
+exports.inviteClientUser = functions.https.onCall(inviteClientUser);
 
 /**
  * assignRole - super_admin only. Sets a Firebase custom claims role on any user.
  */
-exports.assignRole = functions.https.onCall(async function (data, context) {
+async function assignRole(data, context) {
   if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'Authentication required.');
 
   var callerRole = (context.auth.token && context.auth.token.role) || '';
@@ -419,12 +435,13 @@ exports.assignRole = functions.https.onCall(async function (data, context) {
   await writeAudit('ROLE_CHANGE', 'users', targetUid, context.auth.uid, { newRole: newRole, prevRole: existingClaims.role });
 
   return { ok: true };
-});
+}
+exports.assignRole = functions.https.onCall(assignRole);
 
 /**
  * disableUser - admin only. Disables a Firebase Auth account and marks it inactive.
  */
-exports.disableUser = functions.https.onCall(async function (data, context) {
+async function disableUser(data, context) {
   if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'Authentication required.');
 
   var callerRole = (context.auth.token && context.auth.token.role) || '';
@@ -438,6 +455,10 @@ exports.disableUser = functions.https.onCall(async function (data, context) {
     throw new functions.https.HttpsError('invalid-argument', 'You cannot disable your own account.');
   }
 
+  const target = await auth.getUser(targetUid);
+  if (callerRole !== 'super_admin' && !['client_owner','client_viewer'].includes((target.customClaims||{}).role)) {
+    throw new functions.https.HttpsError('permission-denied','Only a super administrator can manage staff accounts.');
+  }
   await auth.updateUser(targetUid, { disabled: true });
   await db.collection('users').doc(targetUid).update({
     active: false,
@@ -447,12 +468,13 @@ exports.disableUser = functions.https.onCall(async function (data, context) {
 
   await writeAudit('DISABLE', 'users', targetUid, context.auth.uid, {});
   return { ok: true };
-});
+}
+exports.disableUser = functions.https.onCall(disableUser);
 
 /**
  * enableUser - admin only. Re-enables a previously disabled account.
  */
-exports.enableUser = functions.https.onCall(async function (data, context) {
+async function enableUser(data, context) {
   if (!context.auth) throw new functions.https.HttpsError('unauthenticated', 'Authentication required.');
 
   var callerRole = (context.auth.token && context.auth.token.role) || '';
@@ -463,6 +485,10 @@ exports.enableUser = functions.https.onCall(async function (data, context) {
   var targetUid = sanitize(data.uid, 128);
   if (!targetUid) throw new functions.https.HttpsError('invalid-argument', 'uid is required.');
 
+  const target = await auth.getUser(targetUid);
+  if (callerRole !== 'super_admin' && !['client_owner','client_viewer'].includes((target.customClaims||{}).role)) {
+    throw new functions.https.HttpsError('permission-denied','Only a super administrator can manage staff accounts.');
+  }
   await auth.updateUser(targetUid, { disabled: false });
   await db.collection('users').doc(targetUid).update({
     active: true,
@@ -472,7 +498,8 @@ exports.enableUser = functions.https.onCall(async function (data, context) {
 
   await writeAudit('ENABLE', 'users', targetUid, context.auth.uid, {});
   return { ok: true };
-});
+}
+exports.enableUser = functions.https.onCall(enableUser);
 
 /**
  * Record a client-owner response and update the project atomically.
@@ -725,7 +752,7 @@ exports.landownerActivity = functions.https.onCall((data, context) => activitySe
 const portalJobWorker=require('./portal-job')({
  db,auth,timestamp:()=>admin.firestore.FieldValue.serverTimestamp(),
  handlers:{activity:(data,context)=>activityService.run(data,context),download:getSignedFileUrl,
-  projectAction:submitProjectAction,publish:publishRecord,unpublish:unpublishRecord}
+  projectAction:submitProjectAction,publish:publishRecord,unpublish:unpublishRecord,invite:inviteClientUser,disableUser,enableUser,assignRole}
 });
 exports.portalJobWorker=functions.runWith({timeoutSeconds:120,memory:'256MB',maxInstances:10}).firestore
  .document('portalJobs/{uid}').onWrite(async(change,context)=>{

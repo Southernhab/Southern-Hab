@@ -11,6 +11,7 @@ module.exports = function activityService({db, HttpsError, timestamp, notify}) {
   const adminRole = r => ['super_admin','staff_admin'].includes(r);
   const staffRole = r => adminRole(r)||r==='field_staff';
   const collection = db.collection('landownerActivities');
+  const scopedCollection = s => s.qaOnly ? db.collection('qaLandownerActivities') : collection;
   function normalize(d) {
     if(!d || !types.includes(d.type))bad('Choose an activity type.');
     const date=str(d.date,10,true);
@@ -34,12 +35,17 @@ module.exports = function activityService({db, HttpsError, timestamp, notify}) {
     const property=await reader.get(db.collection('properties').doc(id(propertyId)));
     if(!property.exists)deny();
     const p=property.data();
-    if(staffRole(role)) { if(write&&!adminRole(role))deny();return {propertyId,clientId:p.clientId,propertyName:p.name||'Property'}; }
+    const qaOnly=p.qaOnly===true;
+    if(qaOnly) {
+      const qaClient=await reader.get(db.collection('clients').doc(p.clientId));
+      if(!qaClient.exists||qaClient.data().qaOnly!==true)deny();
+    }
+    if(staffRole(role)) { if(write&&!adminRole(role))deny();return {propertyId,clientId:p.clientId,propertyName:p.name||'Property',...(qaOnly?{qaOnly:true}:{})}; }
     if(!['client_owner','client_viewer'].includes(role)||write&&role!=='client_owner'||!Array.isArray(ctx.auth.token.clientIds)||!ctx.auth.token.clientIds.includes(p.clientId)||p.status!=='active')deny();
     const client=await reader.get(db.collection('clients').doc(p.clientId));
     const members=await reader.get(db.collection('clientUsers').where('userId','==',uid).where('clientId','==',p.clientId));
     if(!client.exists||client.data().status!=='active'||!members.docs.some(m=>m.data().active===true&&m.data().accessLevel===role))deny();
-    return {propertyId,clientId:p.clientId,propertyName:p.name||'Property'};
+    return {propertyId,clientId:p.clientId,propertyName:p.name||'Property',...(qaOnly?{qaOnly:true}:{})};
   }
   async function link(reader,data,s,staff) {
     if(!data.layerId)return {...data,layerTitle:null};
@@ -67,6 +73,7 @@ module.exports = function activityService({db, HttpsError, timestamp, notify}) {
     }
     if(action==='list') {
       const s=await scope(direct,data.propertyId,ctx);
+      const collection=scopedCollection(s);
       let q=collection.where('propertyId','==',s.propertyId);
       if(data.cursor){const cursor=await collection.doc(id(data.cursor)).get();if(!cursor.exists)bad('Invalid cursor.');checkRecord(s,cursor.data());q=q.startAfter(cursor);}
       const snap=await q.limit(51).get();
@@ -74,7 +81,7 @@ module.exports = function activityService({db, HttpsError, timestamp, notify}) {
     }
     if(action==='detail'||action==='photo'){
       const s=await scope(direct,data.propertyId,ctx);
-      const ref=collection.doc(id(data.id)), doc=await ref.get();
+      const ref=scopedCollection(s).doc(id(data.id)), doc=await ref.get();
       if(!doc.exists)deny();checkRecord(s,doc.data());
       if(action==='photo'){
         const p=await ref.collection('photos').doc(id(data.photoId)).get();
@@ -85,9 +92,9 @@ module.exports = function activityService({db, HttpsError, timestamp, notify}) {
     }
     if(!['submit','revise','review'].includes(action))bad('Invalid action.');
     if(action==='review'?!adminRole(role):role!=='client_owner')deny();
-    const ref=collection.doc(id(data.id));
     const result=await db.runTransaction(async tx=>{
       const s=await scope(tx,data.propertyId,ctx,true);
+      const ref=scopedCollection(s).doc(id(data.id));
       const existing=await tx.get(ref);
       let current=existing.exists?existing.data():null;
       if(current)checkRecord(s,current);
@@ -117,10 +124,10 @@ module.exports = function activityService({db, HttpsError, timestamp, notify}) {
       if(action==='submit') tx.create(ref,record);else tx.set(ref,record);
       tx.create(ref.collection('history').doc(String(version)),entry);
       uploaded.forEach((jpeg,i)=>tx.create(ref.collection('photos').doc(version+'_'+i),{jpeg,createdAt:at}));
-      if(status==='approved')tx.create(db.collection('approvedLandownerActivities').doc(ref.id),{...s,activityId:ref.id,values,photoIds,source:'landowner',submittedBy:record.submitterUid,approvedBy:uid,approvedAt:at,reviewNote:note});
-      return {id:ref.id,status,duplicate:false};
+      if(status==='approved')tx.create(db.collection(s.qaOnly?'qaApprovedLandownerActivities':'approvedLandownerActivities').doc(ref.id),{...s,activityId:ref.id,values,photoIds,source:'landowner',submittedBy:record.submitterUid,approvedBy:uid,approvedAt:at,reviewNote:note});
+      return {id:ref.id,status,duplicate:false,...(s.qaOnly?{qaOnly:true}:{})};
     });
-    if(!result.duplicate&&['submit','revise'].includes(action))await notify('Landowner activity awaiting review','A landowner submitted an activity. Sign in to SHC administration to review it. No property information is included in this email.');
+    if(!result.duplicate&&['submit','revise'].includes(action))await notify(result.qaOnly?'QA TEST activity awaiting review':'Landowner activity awaiting review','A landowner submitted an activity. Sign in to SHC administration to review it. No property information is included in this email.');
     return result;
   }
   return {run, normalize, photos};
