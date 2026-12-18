@@ -103,3 +103,28 @@ jobs:
                   match=re.search(r'Function execution took ([0-9]+) ms, finished with status: ([a-zA-Z ]+)',message)
                   if match: print('Execution:',match.group(1),'ms; status:',match.group(2))
           PY
+
+      - name: Inspect private worker runtime identity and Firestore role indicators (read only)
+        env:
+          CLOUD_PROJECT: ${{ secrets.FIREBASE_PROJECT_ID }}
+        run: |
+          set -euo pipefail
+          runtime_sa="$(gcloud functions describe portalJobWorker --project "$CLOUD_PROJECT" --region us-central1 --format='value(serviceAccountEmail)')"
+          test -n "$runtime_sa"
+          echo "Runtime identity resolved: yes"
+          if gcloud projects get-iam-policy "$CLOUD_PROJECT" --format=json > "$RUNNER_TEMP/worker-iam.json"; then
+            RUNTIME_SA="$runtime_sa" python - <<'PY'
+          import os,json
+          policy=json.load(open(os.path.join(os.environ['RUNNER_TEMP'],'worker-iam.json')))
+          roles=[b.get('role','') for b in policy.get('bindings',[]) if 'serviceAccount:'+os.environ['RUNTIME_SA'] in b.get('members',[])]
+          print('Runtime direct project role count:',len(roles))
+          print('Datastore user role:', 'roles/datastore.user' in roles)
+          print('Datastore owner role:', 'roles/datastore.owner' in roles)
+          print('Legacy editor role:', 'roles/editor' in roles)
+          print('Storage object viewer role:', 'roles/storage.objectViewer' in roles)
+          print('Storage admin role:', 'roles/storage.admin' in roles)
+          print('Custom project role count:',sum(r.startswith('projects/') for r in roles))
+          PY
+          else
+            echo 'Project IAM read unavailable; no changes made.'
+          fi
