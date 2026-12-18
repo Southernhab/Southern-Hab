@@ -205,6 +205,7 @@
         adminField('Email',         'email',                (client && client.email) || '', 'type=email') +
         adminField('Phone',         'phone',                (client && client.phone) || '') +
         adminField('City',          'city',                 (client && client.city) || '') +
+        (!isEdit ? '<label style="grid-column:1/-1"><input type="checkbox" name="qa_only"> QA test only (never use for a real client)</label>' : '') +
         '<div style="grid-column:1/-1">' +
           '<label style="display:block;font-size:12px;font-weight:600;color:var(--moss);margin-bottom:4px">Status</label>' +
           '<select name="status" style="border:1px solid var(--border);padding:7px 10px;font-size:13px;font-family:inherit;border-radius:3px">' +

@@ -45,7 +45,11 @@ service cloud.firestore {
       return isAuthenticated()
         && isClient()
         && clientId is string
-        && clientId in clientIds();
+        && clientId in clientIds()
+        && get(/databases/$(database)/documents/users/$(uid())).data.active == true
+        && get(/databases/$(database)/documents/users/$(uid())).data.role == role()
+        && clientId in get(/databases/$(database)/documents/users/$(uid())).data.clientIds
+        && get(/databases/$(database)/documents/clients/$(clientId)).data.status == 'active';
     }
 
     function hasClientId(data) {
@@ -80,21 +84,24 @@ service cloud.firestore {
       return isAuthenticated()
         && isClient()
         && propertyId is string
-        && propertyClientId(propertyId) in clientIds();
+        && get(/databases/$(database)/documents/properties/$(propertyId)).data.status == 'active'
+        && clientCanAccess(propertyClientId(propertyId));
     }
 
     function clientCanAccessBudget(budgetId) {
       return isAuthenticated()
         && isClient()
         && budgetId is string
-        && budgetClientId(budgetId) in clientIds();
+        && get(/databases/$(database)/documents/budgets/$(budgetId)).data.clientVisible == true
+        && clientCanAccessProperty(get(/databases/$(database)/documents/budgets/$(budgetId)).data.propertyId);
     }
 
     function clientCanAccessMessage(messageId) {
       return isAuthenticated()
         && isClient()
         && messageId is string
-        && messageClientId(messageId) in clientIds();
+        && get(/databases/$(database)/documents/messages/$(messageId)).data.clientVisible == true
+        && clientCanAccessProperty(get(/databases/$(database)/documents/messages/$(messageId)).data.propertyId);
     }
 
     function clientCanAccessRecord(data) {
@@ -150,7 +157,8 @@ service cloud.firestore {
           || clientCanAccess(clientId)
         );
 
-      allow write: if isAdmin();
+      allow create, delete: if isAdmin();
+      allow update: if isAdmin() && request.resource.data.get('qaOnly',false) == resource.data.get('qaOnly',false);
     }
 
     match /clientsInternal/{clientId} {
@@ -159,12 +167,7 @@ service cloud.firestore {
 
     // ── Client Users ─────────────────────────────────────────────────────────
     match /clientUsers/{docId} {
-      allow read: if isAuthenticated()
-        && (
-          isStaff()
-          || clientCanAccessRecord(resource.data)
-          || uid() == resource.data.userId
-        );
+      allow read: if isAuthenticated() && (isStaff() || uid() == resource.data.userId);
 
       allow write: if isAdmin();
     }
@@ -174,10 +177,13 @@ service cloud.firestore {
       allow read: if isAuthenticated()
         && (
           isStaff()
-          || clientCanAccess(resource.data.clientId)
+          || (resource.data.status == 'active' && clientCanAccess(resource.data.clientId))
         );
 
-      allow write: if isAdmin();
+      allow create: if isAdmin() && request.resource.data.get('qaOnly',false) == get(/databases/$(database)/documents/clients/$(request.resource.data.clientId)).data.get('qaOnly',false);
+      allow update: if isAdmin() && request.resource.data.get('qaOnly',false) == resource.data.get('qaOnly',false)
+        && request.resource.data.get('qaOnly',false) == get(/databases/$(database)/documents/clients/$(request.resource.data.clientId)).data.get('qaOnly',false);
+      allow delete: if isAdmin();
     }
 
     match /propertiesInternal/{propertyId} {
@@ -186,12 +192,7 @@ service cloud.firestore {
 
     // ── Property Sections / My Property tab ──────────────────────────────────
     match /propertySections/{sectionId} {
-      allow read: if isAuthenticated()
-        && (
-          isStaff()
-          || clientCanReadVisibleRecord(resource.data)
-          || clientCanAccessRecord(resource.data)
-        );
+      allow read: if isAuthenticated() && (isStaff() || clientCanAccessProperty(resource.data.propertyId));
 
       allow write: if isStaff();
     }
@@ -205,7 +206,7 @@ service cloud.firestore {
       allow read: if isAuthenticated()
         && (
           isStaff()
-          || clientCanReadVisibleRecord(resource.data)
+          || (isClientVisible(resource.data) && clientCanAccessProperty(resource.data.propertyId))
         );
 
       allow write: if isStaff();
@@ -235,7 +236,7 @@ service cloud.firestore {
       allow read: if isAuthenticated()
         && (
           isStaff()
-          || clientCanReadVisibleRecord(resource.data)
+          || (isClientVisible(resource.data) && clientCanAccessProperty(resource.data.propertyId))
         );
 
       allow write: if isStaff();
@@ -246,7 +247,7 @@ service cloud.firestore {
       allow read: if isAuthenticated()
         && (
           isStaff()
-          || clientCanReadVisibleRecord(resource.data)
+          || (isClientVisible(resource.data) && clientCanAccessProperty(resource.data.propertyId))
         );
 
       allow write: if isStaff();
@@ -257,7 +258,7 @@ service cloud.firestore {
       allow read: if isAuthenticated()
         && (
           isStaff()
-          || clientCanReadVisibleRecord(resource.data)
+          || (isClientVisible(resource.data) && clientCanAccessProperty(resource.data.propertyId))
         );
 
       allow write: if isStaff();
@@ -267,7 +268,7 @@ service cloud.firestore {
       allow read: if isAuthenticated()
         && (
           isStaff()
-          || clientCanReadVisibleRecord(resource.data)
+          || (isClientVisible(resource.data) && clientCanAccessProperty(resource.data.propertyId))
         );
 
       allow write: if isStaff();
@@ -278,19 +279,14 @@ service cloud.firestore {
       allow read: if isAuthenticated()
         && (
           isStaff()
-          || clientCanReadVisibleRecord(resource.data)
+          || (isClientVisible(resource.data) && clientCanAccessProperty(resource.data.propertyId))
         );
 
       allow write: if isAdmin();
     }
 
     match /budgetItems/{itemId} {
-      allow read: if isAuthenticated()
-        && (
-          isStaff()
-          || clientCanReadVisibleRecord(resource.data)
-          || clientCanAccessRecord(resource.data)
-        );
+      allow read: if isAuthenticated() && (isStaff() || clientCanAccessBudget(resource.data.budgetId));
 
       allow write: if isAdmin();
     }
@@ -302,7 +298,7 @@ service cloud.firestore {
           isStaff()
           || (
             resource.data.documentStatus == 'published'
-            && clientCanReadVisibleRecord(resource.data)
+            && (isClientVisible(resource.data) && clientCanAccessProperty(resource.data.propertyId))
           )
         );
 
@@ -318,7 +314,7 @@ service cloud.firestore {
       allow read: if isAuthenticated()
         && (
           isStaff()
-          || clientCanReadVisibleRecord(resource.data)
+          || (isClientVisible(resource.data) && clientCanAccessProperty(resource.data.propertyId))
         );
 
       allow write: if isStaff();
@@ -331,7 +327,7 @@ service cloud.firestore {
           isStaff()
           || (
             resource.data.active == true
-            && clientCanReadVisibleRecord(resource.data)
+            && (isClientVisible(resource.data) && clientCanAccessProperty(resource.data.propertyId))
           )
         );
 
@@ -339,12 +335,7 @@ service cloud.firestore {
     }
 
     match /mapFiles/{fileId} {
-      allow read: if isAuthenticated()
-        && (
-          isStaff()
-          || clientCanReadVisibleRecord(resource.data)
-          || clientCanAccessRecord(resource.data)
-        );
+      allow read: if isAuthenticated() && (isStaff() || false);
 
       allow write: if isStaff();
     }
@@ -359,7 +350,7 @@ service cloud.firestore {
       return body is string && body.size() > 0 && body.size() <= 5000;
     }
     match /messages/{messageId} {
-      allow read: if isStaff() || clientCanReadVisibleRecord(resource.data);
+      allow read: if isStaff() || (isClientVisible(resource.data) && clientCanAccessProperty(resource.data.propertyId));
       allow create: if isAuthenticated() && isClient()
         && request.resource.data.keys().hasOnly(['clientId','propertyId','subject','category','status','createdBy','clientVisible','createdAt','updatedAt'])
         && activeClientWrite(request.resource.data.clientId)
@@ -372,6 +363,7 @@ service cloud.firestore {
         && request.resource.data.status == 'open' && request.resource.data.createdAt == request.time && request.resource.data.updatedAt == request.time;
       allow update: if isStaff() || (isAuthenticated() && activeClientWrite(resource.data.clientId)
         && resource.data.clientVisible == true
+        && clientCanAccessProperty(resource.data.propertyId)
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['updatedAt','status'])
         && request.resource.data.updatedAt == request.time && request.resource.data.status == 'open');
       allow delete: if isAdmin();
@@ -387,7 +379,8 @@ service cloud.firestore {
         && request.resource.data.internalOnly == false && request.resource.data.senderId == uid()
         && validMessageBody(request.resource.data.body) && request.resource.data.createdAt == request.time
         && getAfter(/databases/$(database)/documents/messages/$(request.resource.data.messageId)).data.clientId == request.resource.data.clientId
-        && getAfter(/databases/$(database)/documents/messages/$(request.resource.data.messageId)).data.clientVisible == true);
+        && getAfter(/databases/$(database)/documents/messages/$(request.resource.data.messageId)).data.clientVisible == true
+        && clientCanAccessProperty(getAfter(/databases/$(database)/documents/messages/$(request.resource.data.messageId)).data.propertyId));
       allow update, delete: if isAdmin();
     }
 
@@ -452,7 +445,8 @@ service cloud.firestore {
           && request.resource.data.payload is string && request.resource.data.payload.size() <= 850000
           && (request.resource.data.kind in ['activity','download'] ||
             (isClientOwner() && request.resource.data.kind == 'projectAction') ||
-            (isAdmin() && request.resource.data.kind in ['publish','unpublish']));
+            (isAdmin() && request.resource.data.kind in ['publish','unpublish','invite','disableUser','enableUser']) ||
+            (isSuperAdmin() && request.resource.data.kind == 'assignRole'));
       }
       function responseAllowed() {
         return resource.data.status != 'done' || !isClient() || resource.data.scopeClientId == null

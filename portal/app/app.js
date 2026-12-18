@@ -202,7 +202,7 @@
   async function loadNotifications() {
     try {
       var id = state.clientId; if (!id) return;
-      var msgs = await api.getMessages(id); if (id !== state.clientId) return;
+      var msgs = await api.getMessages(id, state.propertyId); if (id !== state.clientId) return;
       var unread = msgs.filter(function (m) { return m.status === 'open' || m.status === 'in_progress'; });
       var badge = document.getElementById('msg-badge');
       if (badge) { badge.textContent = unread.length; badge.style.display = unread.length ? '' : 'none'; }
@@ -703,7 +703,7 @@
     var version = renderVersion, selectedProperty = state.propertyId, selectedClient = state.clientId;
     loading();
     try {
-      var messages = await api.getMessages(selectedClient);
+      var messages = await api.getMessages(selectedClient, selectedProperty);
 
       var listHtml = messages.length ? messages.map(function (m) {
         return '<div class="msg-thread-item' + (m.status === 'open' || m.status === 'in_progress' ? ' active' : '') + '" data-msg-id="' + m.id + '" style="cursor:pointer;background:#fff;border:1px solid var(--border);border-radius:4px;padding:14px;margin-bottom:8px">' +
